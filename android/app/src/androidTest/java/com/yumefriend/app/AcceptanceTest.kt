@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.yume.core.GrantRequest
 import com.yume.core.ReadRequest
 import com.yume.core.SyncPullRequest
+import com.yume.core.SyncPushRequest
 import com.yume.core.WriteOp
 import com.yume.core.WriteRequest
 import com.yume.core.YumeCore
@@ -61,6 +62,47 @@ class AcceptanceTest {
                 }
             }
         }))
+
+    @Test
+    fun receivesProactiveShareAndReadingEvidenceThroughSync() {
+        val sourceFile = File(context.cacheDir, "life-source-${UUID.randomUUID()}.db")
+        val source = YumeCore(modules, openDatabase(sourceFile.path), "desktop-owner", "yumeFriend")
+        try {
+            fun create(module: String, entity: String, data: kotlinx.serialization.json.JsonObject) =
+                source.write(WriteRequest(module, entity, WriteOp.CREATE, data))
+            create("life", "life_projects", buildJsonObject {
+                put("id", "project"); put("friend_id", "f"); put("topic", "读到的好奇")
+                put("content_depth", "full_text"); put("last_thought", "想继续看")
+            })
+            val evidence = """[{"tool":"read_webpage","url":"https://example.org/article","content_depth":"full_text","content_chars":100}]"""
+            create("life", "life_activities", buildJsonObject {
+                put("id", "activity"); put("friend_id", "f"); put("project_id", "project")
+                put("kind", "web_read"); put("status", "completed"); put("started_at", "2026-12-05T00:00:00Z")
+                put("summary", "真实正文观察"); put("tool_calls_json", evidence)
+            })
+            create("chat", "messages", buildJsonObject {
+                put("id", "share"); put("friend_id", "f"); put("role", "assistant")
+                put("kind", "chat"); put("content", "刚读到一个解释<<<MSG>>>想起我们聊过的事")
+                put("status", "completed"); put("proactive", 1); put("tool_calls_json", evidence)
+            })
+            val pulled = source.pull(SyncPullRequest("test-android", moduleIds = listOf("chat", "life")))
+            val payload = SyncPushRequest("desktop-owner", changes = pulled.changes, tombstones = pulled.tombstones)
+            core.push(payload)
+            core.push(payload)
+            val received = repo.messages("f")
+            assertEquals(1, received.size)
+            assertEquals("share", received.single().id)
+            assertEquals("刚读到一个解释<<<MSG>>>想起我们聊过的事", received.single().content)
+            assertEquals(evidence, received.single().toolCallsJson)
+            assertEquals(1, core.read(ReadRequest("life", "life_projects")).items.size)
+            assertEquals(1, core.read(ReadRequest("life", "life_activities")).items.size)
+            repo.markRead("f")
+            assertTrue(core.read(ReadRequest("chat", "messages")).items.single()["read_at"] != kotlinx.serialization.json.JsonNull)
+        } finally {
+            source.close()
+            SQLiteDatabase.deleteDatabase(sourceFile)
+        }
+    }
 
     @Test
     fun migratesLegacyEventsWithoutLosingHistoryAndSyncsTheirDeletion() {

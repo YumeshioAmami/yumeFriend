@@ -295,7 +295,7 @@ async def life_step(
             and message
             and message != "[沉默]"
             and 1 <= len(bubbles) <= 3
-            and (unanswered < 3 or (len(bubbles) == 1 and len(bubbles[0]) <= 80))
+            and (unanswered < 3 or len(bubbles) == 1)
             and not in_cooldown
             and random.random() <= share_chance
         ):
