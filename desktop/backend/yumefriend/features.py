@@ -162,7 +162,7 @@ async def read_one(
 
 @router.get("/friends/{friend_id}/memories")
 async def list_memories(request: Request, friend_id: str) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "memory",
         "memories",
         filter={"friend_id": friend_id},
@@ -236,7 +236,7 @@ async def recall_memory(
     draft: RecallRequest,
 ) -> dict[str, Any]:
     client = core(request)
-    result = await client.read(
+    result = await client.read_all(
         "memory",
         "memories",
         filter={"friend_id": friend_id},
@@ -267,7 +267,7 @@ async def recall_memory(
 
 @router.get("/memories/{memory_id}/events")
 async def memory_events(request: Request, memory_id: str) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "memory",
         "memory_events",
         filter={"memory_id": memory_id},
@@ -283,7 +283,7 @@ def schedule_sort_key(item: dict[str, Any]) -> tuple[str, str]:
 
 @router.get("/friends/{friend_id}/schedules")
 async def list_schedules(request: Request, friend_id: str) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "schedule",
         "schedules",
         filter={"friend_id": friend_id},
@@ -295,7 +295,7 @@ async def list_schedules(request: Request, friend_id: str) -> dict[str, Any]:
 
 @router.get("/friends/{friend_id}/schedules/upcoming")
 async def upcoming_schedules(request: Request, friend_id: str) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "schedule",
         "schedules",
         filter={"friend_id": friend_id},
@@ -415,7 +415,7 @@ async def settle_schedule(
 
 @router.get("/schedules/{schedule_id}/events")
 async def schedule_events(request: Request, schedule_id: str) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "schedule",
         "schedule_events",
         filter={"schedule_id": schedule_id},
@@ -427,7 +427,7 @@ async def schedule_events(request: Request, schedule_id: str) -> dict[str, Any]:
 
 @router.get("/friends/{friend_id}/thoughts")
 async def list_thoughts(request: Request, friend_id: str) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "thought",
         "thoughts",
         filter={"friend_id": friend_id},
@@ -506,7 +506,7 @@ async def done_thought(request: Request, thought_id: str) -> dict[str, Any]:
 
 @router.get("/friends/{friend_id}/expression-samples")
 async def list_samples(request: Request, friend_id: str) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "expression",
         "expression_samples",
         filter={"friend_id": friend_id},
@@ -603,7 +603,7 @@ async def put_style(
 
 @router.get("/friends/{friend_id}/style/events")
 async def style_events(request: Request, friend_id: str) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "expression",
         "style_events",
         filter={"friend_id": friend_id},
@@ -617,7 +617,7 @@ async def style_events(request: Request, friend_id: str) -> dict[str, Any]:
 async def rollback_style(request: Request, friend_id: str) -> dict[str, Any]:
     client = core(request)
     before = await read_style(client, friend_id)
-    events = await client.read(
+    events = await client.read_all(
         "expression",
         "style_events",
         filter={"friend_id": friend_id},

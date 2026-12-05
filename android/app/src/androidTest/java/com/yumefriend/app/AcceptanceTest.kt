@@ -1,0 +1,252 @@
+package com.yumefriend.app
+
+import android.database.sqlite.SQLiteDatabase
+import androidx.test.platform.app.InstrumentationRegistry
+import com.yume.core.GrantRequest
+import com.yume.core.ReadRequest
+import com.yume.core.SyncPullRequest
+import com.yume.core.WriteOp
+import com.yume.core.WriteRequest
+import com.yume.core.YumeCore
+import com.yume.core.manifest.ManifestLoader
+import com.yume.core.manifest.LoadedModule
+import com.yume.core.storage.openDatabase
+import fi.iki.elonen.NanoHTTPD
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class AcceptanceTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private lateinit var database: File
+    private lateinit var core: YumeCore
+    private lateinit var repo: YumeRepository
+    private lateinit var modules: List<LoadedModule>
+
+    @Before
+    fun setUp() {
+        database = File(context.cacheDir, "acceptance-${UUID.randomUUID()}.db")
+        modules = context.assets.list("").orEmpty().filter { it.endsWith(".json") }.map {
+            ManifestLoader.load(context.assets.open(it).bufferedReader().use { reader -> reader.readText() })
+        }
+        core = YumeCore(modules, openDatabase(database.path), "test-android", "yumeFriend")
+        repo = YumeRepository(core)
+    }
+
+    @After
+    fun tearDown() {
+        core.close()
+        SQLiteDatabase.deleteDatabase(database)
+    }
+
+    private fun write(module: String, entity: String, vararg values: Pair<String, Any>) =
+        core.write(WriteRequest(module, entity, WriteOp.CREATE, buildJsonObject {
+            values.forEach { (key, value) ->
+                when (value) {
+                    is Int -> put(key, value)
+                    else -> put(key, value.toString())
+                }
+            }
+        }))
+
+    @Test
+    fun migratesLegacyEventsWithoutLosingHistoryAndSyncsTheirDeletion() {
+        core.close()
+        SQLiteDatabase.deleteDatabase(database)
+        val legacy = modules.map { loaded ->
+            if (loaded.manifest.moduleId !in setOf("memory", "schedule")) loaded else loaded.copy(
+                manifest = loaded.manifest.copy(
+                    entities = loaded.manifest.entities.map {
+                        if (it.name.endsWith("_events")) it.copy(columns = it.columns - "deleted_at") else it
+                    },
+                    migrations = loaded.manifest.migrations.filter { it.version == 1 },
+                ),
+            )
+        }
+        core = YumeCore(legacy, openDatabase(database.path), "test-android", "yumeFriend")
+        for (module in listOf("memory", "schedule")) {
+            write(module, "${module}_events", "id" to module, "friend_id" to "f", "actor" to "user", "action" to "create")
+        }
+        core.close()
+        core = YumeCore(modules, openDatabase(database.path), "test-android", "yumeFriend")
+        for (module in listOf("memory", "schedule")) {
+            val entity = "${module}_events"
+            assertEquals(1, core.read(ReadRequest(module, entity)).items.size)
+            if (module == "memory") {
+                core.write(WriteRequest("memory", "memories", WriteOp.CREATE, buildJsonObject {
+                    put("id", "memory-record")
+                    put("friend_id", "f")
+                    put("kind", "fact")
+                    put("layer", "long_term")
+                    put("content", "kept history")
+                }))
+                core.write(WriteRequest("memory", "memories", WriteOp.DELETE, buildJsonObject { put("id", "memory-record") }))
+                assertEquals(1, core.read(ReadRequest(module, entity)).items.size)
+            }
+            core.write(WriteRequest(module, entity, WriteOp.DELETE, buildJsonObject { put("id", module) }))
+            assertTrue(core.read(ReadRequest(module, entity)).items.isEmpty())
+        }
+        val deletedEntities = core.pull(SyncPullRequest("other")).tombstones.map { it.entityType }.toSet()
+        assertTrue(deletedEntities.containsAll(setOf("memories", "memory_events", "schedule_events")))
+    }
+
+    @Test
+    fun recallsAllPinnedAndFiltersExpiredShortTermMemories() {
+        repeat(525) { index ->
+            write("memory", "memories", "friend_id" to "f", "kind" to "fact",
+                "layer" to "pinned", "content" to "pinned-$index")
+        }
+        write("memory", "memories", "friend_id" to "f", "kind" to "fact",
+            "layer" to "short_term", "content" to "needle expired", "expires_at" to "2000-01-01T00:00:00Z")
+        write("memory", "memories", "friend_id" to "f", "kind" to "fact",
+            "layer" to "short_term", "content" to "needle fresh", "expires_at" to "2099-01-01T00:00:00Z")
+        write("memory", "memories", "friend_id" to "other", "kind" to "fact",
+            "layer" to "pinned", "content" to "other friend")
+        val recalled = repo.recallMemories("f", "needle")
+        assertEquals(525, recalled.count { it.layer == "pinned" })
+        assertTrue(recalled.any { it.content == "needle fresh" })
+        assertFalse(recalled.any { it.content == "needle expired" || it.friendId == "other" })
+    }
+
+    @Test
+    fun chatsWithKnowledgeBeyondTwoThousandChunksAndRespectsSwitch() = runBlocking {
+        val friend = repo.createFriend("test", "personality", "instructions")
+        SQLiteDatabase.openDatabase(database.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.beginTransaction()
+            try {
+                repeat(2025) { index ->
+                    db.execSQL("INSERT INTO document_chunks (document_id,friend_id,seq,text,created_at) VALUES ('d',?,?,?,?)",
+                        arrayOf<Any>(friend.id, index, if (index == 2024) "needle knowledge" else "irrelevant", index.toString()))
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+        var prompt = ""
+        val server = object : NanoHTTPD(0) {
+            override fun serve(session: IHTTPSession): Response {
+                val files = HashMap<String, String>()
+                session.parseBody(files)
+                val body = JSONObject(files.getValue("postData"))
+                if (!body.optBoolean("stream")) {
+                    return newFixedLengthResponse("""{"choices":[{"message":{"content":"[]"}}]}""")
+                }
+                prompt = body.getJSONArray("messages").getJSONObject(0).getString("content")
+                return newFixedLengthResponse(Response.Status.OK, "text/event-stream",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n")
+            }
+        }
+        server.start()
+        try {
+            repo.putSetting("llm_base_url", "\"http://127.0.0.1:${server.listeningPort}/v1\"")
+            repo.putSetting("llm_api_key", "\"test\"")
+            repo.putSetting("llm_model", "\"test\"")
+            repo.setFeature("feature_memory_enabled", false)
+            assertTrue(repo.sendMessageStream(friend, "needle").toList().last() is ChatEvent.End)
+            assertTrue(prompt.contains("needle knowledge"))
+            assertFalse(prompt.contains("irrelevant"))
+            repo.setFeature("feature_knowledge_enabled", false)
+            assertTrue(repo.sendMessageStream(friend, "needle").toList().last() is ChatEvent.End)
+            assertFalse(prompt.contains("needle knowledge"))
+        } finally { server.stop() }
+    }
+
+    @Test
+    fun readsNewestMessagesBeyondTenThousandAndPagesWithoutOverlap() {
+        SQLiteDatabase.openDatabase(database.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.beginTransaction()
+            try {
+                repeat(10025) { index ->
+                    val id = "m%05d".format(index)
+                    db.execSQL("INSERT INTO messages (id,friend_id,role,kind,content,proactive,status,created_at,updated_at,origin_device_id,origin_product_id) VALUES (?,'f','user','chat','hello',0,'completed',?,?,'a','yumeFriend')", arrayOf(id, id, id))
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+        val latest = repo.messagePage("f", null)
+        assertEquals("m10024", latest.items.last().id)
+        val earlier = repo.messagePage("f", latest.nextCursor)
+        assertEquals("m09824", earlier.items.last().id)
+        assertTrue(latest.items.map { it.id }.toSet().intersect(earlier.items.map { it.id }.toSet()).isEmpty())
+    }
+
+    @Test
+    fun deletesAllFriendRecordsAndKeepsUnrelatedFriend() = runBlocking {
+        val friend = repo.createFriend("delete", "", "")
+        val kept = repo.createFriend("keep", "", "")
+        for (current in listOf(friend, kept)) {
+            val message = repo.createMessage(current.id, "user", "hello")
+            write("chat", "message_assets", "message_id" to message.id, "asset_id" to "asset", "role" to "image", "position" to 0)
+            repo.addMemory(current.id, "memory")
+            val schedule = repo.createSchedule(current.id, "test", "2099-01-01", "10:00")
+            repo.settleSchedule(schedule, "done")
+            repo.importDocument(current.id, "test.md", "md", "knowledge")
+            write("expression", "style_profiles", "friend_id" to current.id, "profile_json" to "{}")
+            write("expression", "style_events", "id" to "style-${current.id}", "friend_id" to current.id,
+                "event_type" to "update", "summary" to "update")
+            write("expression", "expression_samples", "friend_id" to current.id, "text" to "sample")
+            write("life", "friend_life", "friend_id" to current.id)
+            write("life", "life_projects", "friend_id" to current.id, "topic" to "topic")
+            write("life", "life_activities", "friend_id" to current.id, "kind" to "web_read", "started_at" to "now")
+            write("thought", "thoughts", "friend_id" to current.id, "content" to "thought")
+        }
+        repo.deleteFriend(friend)
+        val owned = mapOf(
+            "friend" to listOf("friend_states"),
+            "chat" to listOf("messages"),
+            "memory" to listOf("memories", "memory_events"),
+            "schedule" to listOf("schedules", "schedule_events"),
+            "thought" to listOf("thoughts"),
+            "expression" to listOf("style_profiles", "style_events", "expression_samples"),
+            "document" to listOf("documents", "document_chunks"),
+            "life" to listOf("friend_life", "life_projects", "life_activities"),
+        )
+        for ((module, entities) in owned) for (entity in entities) {
+            assertTrue(core.read(ReadRequest(module, entity, mapOf("friend_id" to JsonPrimitive(friend.id)))).items.isEmpty(), entity)
+            assertTrue(core.read(ReadRequest(module, entity, mapOf("friend_id" to JsonPrimitive(kept.id)))).items.isNotEmpty(), entity)
+        }
+        assertEquals(1, core.read(ReadRequest("chat", "message_assets")).items.size)
+    }
+
+    @Test
+    fun peerPullDoesNotReturnUnauthorizedModules() {
+        AndroidSyncRuntime.stop()
+        AndroidSyncRuntime.start(context, repo, "test-android")
+        try {
+            repo.createPeer("p", "yumeFriend", "other", "test", "unknown", "secret")
+            repo.grant("p", GrantRequest("memory", null, "read"))
+            write("memory", "memories", "friend_id" to "f", "kind" to "fact", "layer" to "long_term", "content" to "allowed")
+            write("chat", "messages", "friend_id" to "f", "role" to "user", "kind" to "chat", "content" to "private", "proactive" to 0, "status" to "completed")
+            for ((requested, expected) in listOf("[\"chat\"]" to 0, "[\"memory\",\"chat\"]" to 1, "[]" to 1)) {
+                val connection = URL("http://127.0.0.1:${AndroidSyncRuntime.PORT}/peer/v1/pull").openConnection() as HttpURLConnection
+                connection.requestMethod = "POST"
+                connection.setRequestProperty("X-YF-Peer-Token", "secret")
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.doOutput = true
+                connection.outputStream.use { it.write("""{"device_id":"other","module_ids":$requested}""".toByteArray()) }
+                assertEquals(200, connection.responseCode)
+                val body = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                assertEquals(expected, body.getJSONArray("changes").length())
+                assertEquals(0, body.getJSONArray("tombstones").length())
+                connection.disconnect()
+            }
+        } finally {
+            AndroidSyncRuntime.stop()
+            val app = context.applicationContext as YumeApp
+            val deviceId = context.getSharedPreferences("yumeFriend", 0).getString("device_id", "")!!
+            AndroidSyncRuntime.start(context, app.repository, deviceId)
+        }
+    }
+}

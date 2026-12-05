@@ -61,7 +61,7 @@ async def read_doc(client: CoreClient, document_id: str) -> dict[str, Any]:
 
 async def write_chunks(client: CoreClient, document: dict[str, Any], text: str) -> None:
     chunks = chunk_text(text)
-    existing = await client.read(
+    existing = await client.read_all(
         "document",
         "document_chunks",
         filter={"document_id": document["id"]},
@@ -90,7 +90,7 @@ async def write_chunks(client: CoreClient, document: dict[str, Any], text: str) 
 
 @router.get("/friends/{friend_id}/documents")
 async def list_documents(request: Request, friend_id: str) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "document",
         "documents",
         filter={"friend_id": friend_id},
@@ -142,7 +142,7 @@ async def delete_document(request: Request, document_id: str) -> Response:
 
 @router.get("/documents/{document_id}/chunks")
 async def get_chunks(request: Request, document_id: str) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "document",
         "document_chunks",
         filter={"document_id": document_id},
@@ -166,7 +166,7 @@ async def search_documents(
     friend_id: str,
     body: SearchBody,
 ) -> dict[str, Any]:
-    result = await core(request).read(
+    result = await core(request).read_all(
         "document",
         "document_chunks",
         filter={"friend_id": friend_id},

@@ -12,6 +12,18 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: YumeshioAmami/yumeCore
+          path: yumeCore-src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - run: chmod +x gradlew && ./gradlew jvmTest hostJar --no-daemon
+        working-directory: yumeCore-src
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -31,6 +43,8 @@ jobs:
         working-directory: desktop/backend
       - run: uv run pytest
         working-directory: desktop/backend
+        env:
+          YUMECORE_HOST_JAR: ${{ github.workspace }}/yumeCore-src/build/libs/yumeCoreHost.jar
 
   android:
     runs-on: ubuntu-latest
@@ -51,3 +65,13 @@ jobs:
       - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - run: chmod +x gradlew
       - run: ./gradlew -PyumeCoreDir=../yumeCore-src assembleDebug --no-daemon
+      - name: Start test emulator
+        run: |
+          sdkmanager "system-images;android-35;google_apis;x86_64"
+          echo no | avdmanager create avd -n yf-tests -k "system-images;android-35;google_apis;x86_64"
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd yf-tests -no-window -no-audio -no-snapshot -gpu swiftshader_indirect > /tmp/yf-emulator.log 2>&1 &
+          adb wait-for-device
+          timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          adb shell input keyevent 82
+      - run: ./gradlew -PyumeCoreDir=../yumeCore-src connectedDebugAndroidTest --no-daemon

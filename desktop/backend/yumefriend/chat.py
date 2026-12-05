@@ -181,7 +181,7 @@ class StreamRegistry:
 
 
 async def load_model_config(core: CoreClient) -> ModelConfig | None:
-    result = await core.read("settings", "settings", limit=200)
+    result = await core.read_all("settings", "settings", limit=200)
     values: dict[str, str] = {}
     for item in result.get("items", []):
         key = item.get("key")
@@ -200,7 +200,7 @@ async def load_model_config(core: CoreClient) -> ModelConfig | None:
 
 
 async def load_tool_specs(core: CoreClient) -> list[dict[str, Any]]:
-    result = await core.read("settings", "settings", limit=200)
+    result = await core.read_all("settings", "settings", limit=200)
     features: dict[str, Any] = {}
     for item in result.get("items", []):
         if item.get("key") == "features" and isinstance(item.get("value_json"), str):
@@ -593,7 +593,7 @@ async def extract_memories(
     assistant_content: str,
 ) -> None:
     try:
-        existing = await core.read(
+        existing = await core.read_all(
             "memory",
             "memories",
             filter={"friend_id": friend_id},
@@ -704,7 +704,7 @@ async def classify_message_moods(core: CoreClient, message_id: str) -> dict[str,
     if len(labels) == 1:
         moods = [labels[0] for _ in units]
     else:
-        history = await core.read(
+        history = await core.read_all(
             "chat",
             "messages",
             filter={"friend_id": friend_id},

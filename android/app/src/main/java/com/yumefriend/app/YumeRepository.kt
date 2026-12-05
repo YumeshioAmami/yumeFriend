@@ -76,6 +76,7 @@ data class Memory(
     val layer: String,
     val content: String,
     val importance: Double,
+    val expiresAt: String? = null,
 )
 
 data class Schedule(
@@ -153,9 +154,16 @@ class YumeRepository(
         entity: String,
         filter: Map<String, JsonElement> = emptyMap(),
         limit: Int = 500,
-    ): List<JsonObject> = core.read(
-        ReadRequest(module, entity, filter, limit = limit),
-    ).items
+    ): List<JsonObject> {
+        val items = mutableListOf<JsonObject>()
+        var cursor: String? = null
+        do {
+            val page = core.read(ReadRequest(module, entity, filter, cursor, minOf(limit, 500)))
+            items.addAll(page.items)
+            cursor = page.nextCursor
+        } while (cursor != null)
+        return items
+    }
 
     private fun write(
         module: String,
@@ -277,26 +285,44 @@ class YumeRepository(
             "friend_states" to "friend_id",
             "messages" to "id",
             "memories" to "id",
+            "memory_events" to "id",
             "schedules" to "id",
+            "schedule_events" to "id",
             "thoughts" to "id",
             "expression_samples" to "id",
+            "style_profiles" to "friend_id",
+            "style_events" to "id",
             "documents" to "id",
+            "document_chunks" to "document_id",
             "life_projects" to "id",
             "life_activities" to "id",
+            "friend_life" to "friend_id",
         )
+        read("chat", "messages", mapOf("friend_id" to text(friend.id))).forEach { message ->
+            read("chat", "message_assets", mapOf("message_id" to message.getValue("id"))).forEach {
+                write("chat", "message_assets", WriteOp.DELETE, buildJsonObject {
+                    put("message_id", it.getValue("message_id"))
+                    put("role", it.getValue("role"))
+                    put("position", it.getValue("position"))
+                })
+            }
+        }
         for ((entity, key) in entities) {
             val module = when (entity) {
                 "friend_states" -> "friend"
                 "messages" -> "chat"
-                "memories" -> "memory"
-                "schedules" -> "schedule"
+                "memories", "memory_events" -> "memory"
+                "schedules", "schedule_events" -> "schedule"
                 "thoughts" -> "thought"
-                "expression_samples" -> "expression"
-                "documents" -> "document"
+                "expression_samples", "style_profiles", "style_events" -> "expression"
+                "documents", "document_chunks" -> "document"
                 else -> "life"
             }
             read(module, entity, mapOf("friend_id" to text(friend.id)), 10000).forEach {
-                write(module, entity, WriteOp.DELETE, buildJsonObject { put(key, text(it.str(key))) })
+                write(module, entity, WriteOp.DELETE, buildJsonObject {
+                    put(key, it.getValue(key))
+                    if (entity == "document_chunks") put("seq", it.getValue("seq"))
+                })
             }
         }
         write("friend", "friends", WriteOp.DELETE, buildJsonObject { put("id", text(friend.id)) })
@@ -307,7 +333,7 @@ class YumeRepository(
         "messages",
         mapOf("friend_id" to text(friendId)),
         1_000_000,
-    ).sortedBy { it.str("created_at") }
+    ).sortedWith(compareBy({ it.str("created_at") }, { it.str("id") }))
         .map {
             Message(
                 id = it.str("id"),
@@ -326,7 +352,7 @@ class YumeRepository(
 
     fun messagePage(friendId: String, cursor: String?): MessagePage {
         val all = allMessages(friendId)
-        val end = cursor?.let { id -> all.indexOfFirst { it.id == id }.takeIf { it >= 0 } } ?: all.size
+        val end = cursor?.let { id -> all.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: all.size } ?: all.size
         val start = (end - 200).coerceAtLeast(0)
         return MessagePage(all.subList(start, end), if (start > 0) all[start].id else null)
     }
@@ -403,6 +429,7 @@ class YumeRepository(
                 it.str("layer"),
                 it.str("content"),
                 it.dbl("importance"),
+                it.str("expires_at").ifBlank { null },
             )
         }
 
@@ -475,7 +502,10 @@ class YumeRepository(
     }
 
     fun recallMemories(friendId: String, query: String): List<Memory> {
-        val all = memories(friendId)
+        val now = Instant.now()
+        val all = memories(friendId).filter {
+            it.layer != "short_term" || it.expiresAt?.let { expiry -> Instant.parse(expiry) > now } == true
+        }
         val terms = query.split(Regex("[\\s,，。！？!?；;]+")).filter { it.length >= 2 }
         val hits = all.filter { memory ->
             terms.any { memory.content.contains(it, ignoreCase = true) }
@@ -485,7 +515,8 @@ class YumeRepository(
             .filter { it.layer == "permanent" || it.layer == "long_term" }
             .sortedByDescending { it.importance }
             .take(8)
-        return (pinned + hits + important).distinctBy { it.id }.take(20)
+        return pinned + (hits + important).distinctBy { it.id }
+            .filter { it.layer != "pinned" }.take(20)
     }
 
     private fun memoryEvent(
@@ -996,6 +1027,11 @@ class YumeRepository(
             } else {
                 ""
             }
+            val knowledgeText = if (featureEnabled("feature_knowledge_enabled")) {
+                searchDocuments(friend.id, userText).take(4).joinToString("\n") { "- ${it.text.take(400)}" }
+            } else {
+                ""
+            }
             val history = messages(friend.id)
                 .filter { it.id != assistantId && it.content.isNotBlank() }
                 .takeLast(20)
@@ -1005,6 +1041,7 @@ class YumeRepository(
                 append(friend.personality)
                 if (friend.customInstructions.isNotBlank()) append("\n${friend.customInstructions}")
                 if (memoryText.isNotBlank()) append("\n\n你记得：\n$memoryText")
+                if (knowledgeText.isNotBlank()) append("\n\n你手头的资料：\n$knowledgeText")
             }
             history.forEach { messages += it.role to it.content }
             val reply = openAi.streamChat(config, messages, onDelta = onDelta)

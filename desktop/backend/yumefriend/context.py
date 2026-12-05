@@ -25,19 +25,19 @@ async def load_prompt_context(
     friend_id: str,
     query: str = "",
 ) -> PromptContext:
-    memories = await core.read(
+    memories = await core.read_all(
         "memory",
         "memories",
         filter={"friend_id": friend_id},
         limit=500,
     )
-    schedules = await core.read(
+    schedules = await core.read_all(
         "schedule",
         "schedules",
         filter={"friend_id": friend_id},
         limit=200,
     )
-    thoughts = await core.read(
+    thoughts = await core.read_all(
         "thought",
         "thoughts",
         filter={"friend_id": friend_id},
@@ -61,13 +61,13 @@ async def load_prompt_context(
         filter={"friend_id": friend_id},
         limit=1,
     )
-    knowledge = await core.read(
+    knowledge = await core.read_all(
         "document",
         "document_chunks",
         filter={"friend_id": friend_id},
         limit=500,
     )
-    activities = await core.read(
+    activities = await core.read_all(
         "life",
         "life_activities",
         filter={"friend_id": friend_id},

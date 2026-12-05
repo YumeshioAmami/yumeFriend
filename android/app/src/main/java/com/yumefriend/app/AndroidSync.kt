@@ -510,6 +510,9 @@ private class PeerServer(
         }
         val modules = if (request.moduleIds.isEmpty()) allowed.toList()
         else request.moduleIds.filter { it in allowed }
+        if (modules.isEmpty()) {
+            return text(Response.Status.OK, json.encodeToString(SyncPullResult(request.cursor)))
+        }
         return text(Response.Status.OK, json.encodeToString(repository.pull(request.copy(moduleIds = modules))))
     }
 

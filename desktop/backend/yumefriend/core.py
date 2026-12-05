@@ -9,7 +9,7 @@ import httpx
 class CoreClient:
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
-        self.http = httpx.AsyncClient(timeout=60)
+        self.http = httpx.AsyncClient(timeout=60, trust_env=False)
 
     async def wait_ready(self, seconds: float = 20) -> None:
         deadline = asyncio.get_running_loop().time() + seconds
@@ -30,6 +30,7 @@ class CoreClient:
         entity: str,
         filter: dict[str, Any] | None = None,
         limit: int = 100,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         response = await self.http.post(
             f"{self.base_url}/read",
@@ -38,10 +39,27 @@ class CoreClient:
                 "entity": entity,
                 "filter": filter or {},
                 "limit": limit,
+                "cursor": cursor,
             },
         )
         response.raise_for_status()
         return response.json()
+
+    async def read_all(
+        self,
+        module_id: str,
+        entity: str,
+        filter: dict[str, Any] | None = None,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        items = []
+        cursor = None
+        while True:
+            page = await self.read(module_id, entity, filter, min(limit, 500), cursor)
+            items.extend(page["items"])
+            cursor = page.get("next_cursor")
+            if cursor is None:
+                return {"items": items, "next_cursor": None}
 
     async def write(
         self,

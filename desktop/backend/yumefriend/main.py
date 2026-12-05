@@ -130,7 +130,7 @@ def get_core(request: Request) -> CoreClient:
 
 
 async def seed_default_visuals(core: CoreClient) -> None:
-    result = await core.read("visual", "visual_packs", limit=100)
+    result = await core.read_all("visual", "visual_packs", limit=100)
     packs = {item.get("name"): item for item in result.get("items", [])}
     yui_manifest = json.dumps(
         {
@@ -221,7 +221,7 @@ async def reminder_loop(core: CoreClient) -> None:
 
 
 async def check_reminders(core: CoreClient) -> None:
-    result = await core.read("schedule", "schedules", limit=500)
+    result = await core.read_all("schedule", "schedules", limit=500)
     now = datetime.now()
     for schedule in result.get("items", []):
         if schedule.get("state") not in {"pending", "active"} or not schedule.get("time_local"):
@@ -234,7 +234,7 @@ async def check_reminders(core: CoreClient) -> None:
             continue
         if due > now or due < now - timedelta(hours=24):
             continue
-        events = await core.read(
+        events = await core.read_all(
             "schedule",
             "schedule_events",
             filter={"schedule_id": schedule["id"]},
@@ -305,7 +305,7 @@ async def cleanup_voice_loop(core: CoreClient) -> None:
 
 
 async def cleanup_voice_once(core: CoreClient) -> None:
-    settings = await core.read("settings", "settings", limit=200)
+    settings = await core.read_all("settings", "settings", limit=200)
     values: dict[str, Any] = {}
     for item in settings.get("items", []):
         try:
@@ -318,7 +318,7 @@ async def cleanup_voice_once(core: CoreClient) -> None:
     asset_ids = cleanup_audio_assets(datetime.now(UTC) - timedelta(days=days))
     message_ids: set[str] = set()
     for asset_id in asset_ids:
-        relations = await core.read(
+        relations = await core.read_all(
             "chat",
             "message_assets",
             filter={"asset_id": asset_id},
@@ -337,7 +337,7 @@ async def cleanup_voice_once(core: CoreClient) -> None:
             )
             message_ids.add(item["message_id"])
     for message_id in message_ids:
-        remaining = await core.read(
+        remaining = await core.read_all(
             "chat",
             "message_assets",
             filter={"message_id": message_id},
@@ -389,11 +389,11 @@ def clear_logs() -> Response:
 @app.get("/api/v1/friends")
 async def friends(request: Request) -> dict[str, Any]:
     core = get_core(request)
-    result = await core.read("friend", "friends", limit=200)
+    result = await core.read_all("friend", "friends", limit=200)
     items = sorted(result.get("items", []), key=lambda item: item.get("created_at", ""))
     enriched = []
     for item in items:
-        messages = await core.read(
+        messages = await core.read_all(
             "chat",
             "messages",
             filter={"friend_id": item["id"]},
@@ -447,7 +447,7 @@ async def get_friend(request: Request, friend_id: str) -> dict[str, Any]:
 @app.post("/api/v1/friends/{friend_id}/read")
 async def mark_friend_read(request: Request, friend_id: str) -> dict[str, int]:
     core = get_core(request)
-    result = await core.read(
+    result = await core.read_all(
         "chat",
         "messages",
         filter={"friend_id": friend_id},
@@ -495,7 +495,9 @@ async def delete_friend_records(core: CoreClient, friend_id: str) -> None:
         ("friend", "friend_states", "friend_id"),
         ("chat", "messages", "id"),
         ("memory", "memories", "id"),
+        ("memory", "memory_events", "id"),
         ("schedule", "schedules", "id"),
+        ("schedule", "schedule_events", "id"),
         ("thought", "thoughts", "id"),
         ("expression", "expression_samples", "id"),
         ("expression", "style_profiles", "friend_id"),
@@ -505,20 +507,20 @@ async def delete_friend_records(core: CoreClient, friend_id: str) -> None:
         ("life", "life_activities", "id"),
         ("life", "friend_life", "friend_id"),
     ]
-    messages = await core.read(
+    messages = await core.read_all(
         "chat",
         "messages",
         filter={"friend_id": friend_id},
         limit=10000,
     )
-    documents = await core.read(
+    documents = await core.read_all(
         "document",
         "documents",
         filter={"friend_id": friend_id},
         limit=10000,
     )
     for message in messages.get("items", []):
-        assets = await core.read(
+        assets = await core.read_all(
             "chat",
             "message_assets",
             filter={"message_id": message["id"]},
@@ -536,7 +538,7 @@ async def delete_friend_records(core: CoreClient, friend_id: str) -> None:
                 },
             )
     for document in documents.get("items", []):
-        chunks = await core.read(
+        chunks = await core.read_all(
             "document",
             "document_chunks",
             filter={"document_id": document["id"]},
@@ -550,7 +552,7 @@ async def delete_friend_records(core: CoreClient, friend_id: str) -> None:
                 {"document_id": chunk["document_id"], "seq": chunk["seq"]},
             )
     for module_id, entity, key in friend_entities:
-        result = await core.read(
+        result = await core.read_all(
             module_id,
             entity,
             filter={"friend_id": friend_id},
@@ -601,7 +603,7 @@ async def start_reply(
         limit=1,
     )
     if history is None:
-        history_result = await core.read(
+        history_result = await core.read_all(
             "chat",
             "messages",
             filter={"friend_id": friend_id},
@@ -655,7 +657,7 @@ async def start_reply(
 @app.get("/api/v1/friends/{friend_id}/messages")
 async def messages(request: Request, friend_id: str, cursor: str | None = None) -> dict[str, Any]:
     core = get_core(request)
-    result = await core.read(
+    result = await core.read_all(
         "chat",
         "messages",
         filter={"friend_id": friend_id},
@@ -779,7 +781,7 @@ async def retry_message(request: Request, message_id: str) -> dict[str, Any]:
     if source.get("role") != "assistant":
         raise HTTPException(status_code=400, detail="message is not an assistant reply")
     friend_id = str(source["friend_id"])
-    history_result = await core.read(
+    history_result = await core.read_all(
         "chat",
         "messages",
         filter={"friend_id": friend_id},
@@ -806,7 +808,7 @@ async def retry_message(request: Request, message_id: str) -> dict[str, Any]:
     user_index = next(
         index for index, item in enumerate(history) if item.get("id") == user_message["id"]
     )
-    assets = await core.read(
+    assets = await core.read_all(
         "chat",
         "message_assets",
         filter={"message_id": user_message["id"]},
@@ -837,7 +839,7 @@ async def message_moods(request: Request, message_id: str) -> dict[str, Any]:
 
 @app.get("/api/v1/settings")
 async def settings(request: Request) -> dict[str, Any]:
-    result = await get_core(request).read("settings", "settings", limit=200)
+    result = await get_core(request).read_all("settings", "settings", limit=200)
     return result
 
 

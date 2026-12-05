@@ -35,7 +35,7 @@ def core(request: Request) -> CoreClient:
 
 
 async def settings_map(core: CoreClient) -> dict[str, Any]:
-    result = await core.read("settings", "settings", limit=200)
+    result = await core.read_all("settings", "settings", limit=200)
     values = {}
     for item in result.get("items", []):
         try:
@@ -98,7 +98,7 @@ async def synthesize_audio(
 
 
 async def message_with_assets(core: CoreClient, message: dict[str, Any]) -> dict[str, Any]:
-    assets = await core.read(
+    assets = await core.read_all(
         "chat",
         "message_assets",
         filter={"message_id": message["id"]},
@@ -201,7 +201,7 @@ async def synthesize(request: Request, message_id: str) -> dict[str, Any]:
     texts = ["\n".join(items) for _, items in sorted(bubbles.items())]
     if not texts:
         raise HTTPException(status_code=400, detail="消息没有可合成内容")
-    existing = await client.read(
+    existing = await client.read_all(
         "chat",
         "message_assets",
         filter={"message_id": message_id},
@@ -292,7 +292,7 @@ async def generate_image_asset(core: CoreClient, prompt: str) -> dict[str, Any]:
 
 @router.get("/voices")
 async def list_voices(request: Request) -> dict[str, Any]:
-    result = await core(request).read("voice", "voices", limit=200)
+    result = await core(request).read_all("voice", "voices", limit=200)
     return {"items": result.get("items", []), "next_cursor": None}
 
 

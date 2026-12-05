@@ -382,14 +382,14 @@ def capture_screen_asset() -> dict[str, Any]:
 
 
 async def image_asset_belongs(core: CoreClient, friend_id: str, asset_id: str) -> bool:
-    messages = await core.read(
+    messages = await core.read_all(
         "chat",
         "messages",
         filter={"friend_id": friend_id},
         limit=500,
     )
     for message in messages.get("items", []):
-        assets = await core.read(
+        assets = await core.read_all(
             "chat",
             "message_assets",
             filter={"message_id": message["id"]},
@@ -421,7 +421,7 @@ async def execute_tool(
     if name == "search_knowledge":
         query = str(arguments.get("query") or "").casefold()
         limit = max(1, int(arguments.get("limit") or 10))
-        result = await core.read(
+        result = await core.read_all(
             "document",
             "document_chunks",
             filter={"friend_id": friend_id},
@@ -511,7 +511,7 @@ async def execute_tool(
     if name == "recall_memory":
         query = str(arguments.get("query") or "").casefold()
         limit = max(1, int(arguments.get("limit") or 10))
-        result = await core.read(
+        result = await core.read_all(
             "memory",
             "memories",
             filter={"friend_id": friend_id},
@@ -589,7 +589,7 @@ async def execute_tool(
         await schedule_event(core, friend_id, record["id"], "create", after=record, actor="agent")
         return record, []
     if name == "list_schedules":
-        result = await core.read(
+        result = await core.read_all(
             "schedule",
             "schedules",
             filter={"friend_id": friend_id},
@@ -665,7 +665,7 @@ async def execute_tool(
         )
         return result["record"], []
     if name == "list_thoughts":
-        result = await core.read(
+        result = await core.read_all(
             "thought",
             "thoughts",
             filter={"friend_id": friend_id},
@@ -702,7 +702,7 @@ async def execute_tool(
         if asset_id and not await image_asset_belongs(core, friend_id, asset_id):
             raise ValueError("image not found")
         if not asset_id:
-            messages = await core.read(
+            messages = await core.read_all(
                 "chat",
                 "messages",
                 filter={"friend_id": friend_id},
@@ -713,7 +713,7 @@ async def execute_tool(
                 key=lambda item: item.get("created_at", ""),
                 reverse=True,
             ):
-                assets = await core.read(
+                assets = await core.read_all(
                     "chat",
                     "message_assets",
                     filter={"message_id": message["id"]},

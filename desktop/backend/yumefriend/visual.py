@@ -194,7 +194,7 @@ def model_file_by_id(model_id: str) -> Path | None:
 
 @router.get("/visual-packs")
 async def list_packs(request: Request) -> dict[str, Any]:
-    result = await core(request).read("visual", "visual_packs", limit=200)
+    result = await core(request).read_all("visual", "visual_packs", limit=200)
     items = []
     for item in result.get("items", []):
         if item.get("kind") != "portrait":
@@ -248,8 +248,8 @@ async def delete_pack(request: Request, pack_id: str) -> Response:
 @router.get("/live2d/models")
 async def list_live2d_models(request: Request) -> dict[str, Any]:
     client = core(request)
-    friends = (await client.read("friend", "friends", limit=500)).get("items", [])
-    packs = (await client.read("visual", "visual_packs", limit=500)).get("items", [])
+    friends = (await client.read_all("friend", "friends", limit=500)).get("items", [])
+    packs = (await client.read_all("visual", "visual_packs", limit=500)).get("items", [])
     pack_owners: dict[str, list[str]] = {}
     for friend in friends:
         if friend.get("visual_pack_id"):
