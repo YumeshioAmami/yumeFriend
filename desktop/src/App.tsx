@@ -9,7 +9,6 @@ import {
 import {
   assetUrl,
   downloadLive2DRuntime,
-  drawImage,
   getLive2DRuntimeStatus,
   getSyncConflicts,
   getSyncDevices,
@@ -109,12 +108,6 @@ const icons = {
     <Icon>
       <rect x="9" y="3" width="6" height="11" rx="3" />
       <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
-    </Icon>
-  ),
-  brush: (
-    <Icon>
-      <path d="m15 4 5 5-9 9H6v-5z" />
-      <path d="m13 6 5 5" />
     </Icon>
   ),
   phone: (
@@ -1078,7 +1071,6 @@ function Chat() {
     sendMessage,
     setPanel,
     setImmersive,
-    refreshMessages,
     features,
     stopMessage,
   } = useApp();
@@ -1240,17 +1232,6 @@ function Chat() {
           </button>
           <button className="icon-button" onClick={() => setCallOpen(true)}>
             {icons.phone}
-          </button>
-          <button
-            className="icon-button"
-            onClick={async () => {
-              const prompt = window.prompt("画什么？");
-              if (!prompt) return;
-              await drawImage(friend.id, prompt);
-              await refreshMessages();
-            }}
-          >
-            {icons.brush}
           </button>
           <form
             className="flex min-w-0 flex-1 items-end"
