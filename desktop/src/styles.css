@@ -540,6 +540,18 @@ body {
   padding: 7px 0;
 }
 
+.app-shell .immersive-input {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+.app-shell .immersive-input::placeholder {
+  color: color-mix(in srgb, currentColor 30%, transparent);
+}
+
 .app-shell .border-red-200,
 .drawer .border-red-200 {
   border-color: color-mix(in srgb, var(--accent) 30%, var(--border) 70%) !important;

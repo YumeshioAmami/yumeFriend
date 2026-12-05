@@ -1615,8 +1615,8 @@ function ImmersiveOverlay() {
 
   if (!immersive || !friend) return null;
   return (
-    <div className="fixed inset-0 z-30 flex flex-col overflow-hidden bg-stone-950 text-stone-100">
-      <header className="flex items-center justify-between px-5 py-3">
+    <div className="immersive-overlay fixed inset-0 z-30 flex flex-col overflow-hidden bg-stone-950 text-stone-100">
+      <header className="relative z-20 flex shrink-0 items-center justify-between px-5 py-3">
         <span className="text-xs text-white/50">
           {sending ? "正在说…" : mode === "me" ? "轮到你" : "点一下继续"}
         </span>
@@ -1672,7 +1672,7 @@ function ImmersiveOverlay() {
         </div>
       </header>
       <div
-        className="relative flex min-h-0 flex-1 items-end justify-center"
+        className="relative isolate z-0 flex min-h-0 flex-1 items-end justify-center overflow-hidden"
         onClick={() => {
           if (adjusting) return;
           if (mode === "her") {
@@ -1755,7 +1755,7 @@ function ImmersiveOverlay() {
             <textarea
               autoFocus
               rows={2}
-              className="h-[66px] flex-1 resize-none bg-transparent text-[16px] leading-[1.7] text-white outline-none placeholder:text-white/30"
+              className="immersive-input min-h-[76px] flex-1 resize-none bg-transparent text-[16px] leading-[1.7] text-white outline-none"
               placeholder={`对 ${friend.name} 说…`}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="UTF-8" />
+  <title>沉浸模式回归</title>
+  <div id="root"></div>
+  <script type="module">
+    // 启动 Vite 后打开 /tests/immersive.html；使用独立测试状态，不读写用户数据。
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import App from "/src/App.tsx";
+    import { useApp } from "/src/store.ts";
+    import "/src/styles.css";
+
+    window.fetch = async () => Response.json({ items: [], next_cursor: null });
+    useApp.setState({
+      friends: [{ id: "test", name: "测试", personality: "", created_at: "2026-12-05",
+        portrait_transform_json: JSON.stringify({ x: 200, y: -300, scale: 3 }) }],
+      selectedId: "test", immersive: true,
+      messages: [{ id: "reply", friend_id: "test", role: "assistant", status: "completed",
+        content: "回归测试对话", mood: "正常", created_at: "2026-12-05" }],
+      loadFriends: async () => {}, loadSettings: async () => {},
+    });
+    createRoot(document.getElementById("root")).render(React.createElement(App));
+
+    const waitFor = async (get) => {
+      const deadline = performance.now() + 5000;
+      while (!get()) {
+        if (performance.now() > deadline) throw new Error("等待界面超时");
+        await new Promise(requestAnimationFrame);
+      }
+      return get();
+    };
+    const check = (condition, message) => { if (!condition) throw new Error(message); };
+    const overlay = () => document.querySelector(".immersive-overlay");
+    const button = (name) => [...overlay().querySelectorAll("button")].find(el => el.textContent.trim() === name);
+    const click = (el) => {
+      const box = el.getBoundingClientRect();
+      const target = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      check(el === target || el.contains(target), `按钮被遮挡：${el.textContent}`);
+      el.click();
+    };
+    try {
+      await waitFor(() => overlay());
+      await new Promise(requestAnimationFrame);
+      click(button("调整立绘"));
+      await waitFor(() => button("复位"));
+      click(button("复位"));
+      click(button("调整中"));
+      await waitFor(() => button("调整立绘"));
+      const dialogue = [...overlay().querySelectorAll("div")].find(el => el.firstChild?.textContent === "回归测试对话");
+      click(dialogue);
+      const input = await waitFor(() => overlay().querySelector("textarea"));
+      for (const mode of ["light", "dark"]) {
+        document.documentElement.dataset.theme = `paper-${mode}`;
+        check(getComputedStyle(input).backgroundColor === "rgba(0, 0, 0, 0)", `${mode} 输入框不是透明底色`);
+        check(getComputedStyle(input).color === getComputedStyle(input.parentElement).color, `${mode} 输入文字颜色不一致`);
+        check(getComputedStyle(input, "::placeholder").color !== getComputedStyle(input).color, "提示文字未弱化");
+      }
+      click(button("退出沉浸"));
+      await waitFor(() => !overlay());
+      document.title = "PASS 沉浸模式回归";
+    } catch (error) {
+      document.title = `FAIL ${error.message}`;
+      throw error;
+    }
+  </script>
+</html>
