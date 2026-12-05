@@ -127,13 +127,29 @@ export type Voice = {
 };
 
 export type LifeState = {
+  device_id: string;
+  life_owner_device_id: string;
   friend_life: {
     last_observation: string;
     paused_by_chat: number;
     paused_until?: string | null;
   };
-  projects: Array<{ id: string; topic: string; status: string; step_count: number }>;
-  activities: Array<{ id: string; title: string; summary: string; started_at: string }>;
+  projects: Array<{
+    id: string;
+    topic: string;
+    status: string;
+    step_count: number;
+    last_thought?: string;
+    open_question?: string;
+    content_depth?: string;
+  }>;
+  activities: Array<{
+    id: string;
+    title: string;
+    summary: string;
+    started_at: string;
+    tool_calls_json?: string;
+  }>;
 };
 
 type ListResult<T> = { items: T[]; next_cursor: string | null };

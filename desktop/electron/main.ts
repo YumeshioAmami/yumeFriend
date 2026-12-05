@@ -122,6 +122,7 @@ function startServices(): void {
       env: {
         ...process.env,
         YUMECORE_URL: `http://127.0.0.1:${corePort}/core/v1`,
+        YUMEFRIEND_DEVICE_ID: deviceId,
         YUMEFRIEND_PORT: String(apiPort),
       },
     },

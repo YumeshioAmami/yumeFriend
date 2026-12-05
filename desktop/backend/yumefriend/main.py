@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -31,6 +32,7 @@ from yumefriend.context import load_prompt_context
 from yumefriend.core import CoreClient
 from yumefriend.features import router
 from yumefriend.knowledge import router as knowledge_router
+from yumefriend.life import read_life, read_life_settings
 from yumefriend.life import router as life_router
 from yumefriend.life_engine import life_step
 from yumefriend.live2d_runtime import router as live2d_runtime_router
@@ -270,25 +272,27 @@ async def check_reminders(core: CoreClient) -> None:
 
 
 async def life_loop(core: CoreClient) -> None:
-    last_run = 0.0
+    next_run = 0.0
     while True:
         try:
-            settings = await core.read("settings", "settings", limit=200)
-            values = {}
-            for item in settings.get("items", []):
-                try:
-                    values[item["key"]] = json.loads(item["value_json"])
-                except (json.JSONDecodeError, KeyError):
-                    pass
-            minutes = float(values.get("life_heartbeat_minutes", 30))
+            settings = await read_life_settings(core)
+            minutes = float(settings.get("life_heartbeat_minutes", 30))
             interval = max(10, int(minutes * 60))
             now = time.monotonic()
-            if now - last_run >= interval:
+            if now >= next_run:
+                next_run = now + interval * random.uniform(0.5, 1.5)
+                device_id = os.getenv("YUMEFRIEND_DEVICE_ID", "")
+                if not device_id or settings.get("life_owner_device_id") != device_id:
+                    await asyncio.sleep(10)
+                    continue
+
                 friends = await core.read("friend", "friends", limit=200)
                 for friend in friends.get("items", []):
                     if int(friend.get("life_enabled", 0)) == 1:
-                        await life_step(core, friend)
-                last_run = now
+                        try:
+                            await life_step(core, friend, device_id, settings)
+                        except Exception:  # noqa: BLE001
+                            logger.exception("朋友 {} 的生活活动失败", friend["id"])
             await asyncio.sleep(10)
         except Exception:  # noqa: BLE001
             logger.exception("生活线循环失败")
@@ -705,23 +709,7 @@ async def send_message(
     )
     for index, asset_id in enumerate(draft.asset_ids):
         await attach_asset(core, user["record"]["id"], asset_id, "image", index)
-    life = await core.read(
-        "life",
-        "friend_life",
-        filter={"friend_id": friend_id},
-        limit=1,
-    )
-    life_data = {
-        "friend_id": friend_id,
-        "paused_by_chat": 1,
-        "paused_until": (datetime.now().astimezone() + timedelta(minutes=30)).isoformat(),
-    }
-    await core.write(
-        "life",
-        "friend_life",
-        "update" if life.get("items") else "create",
-        life_data,
-    )
+    await pause_life_for_chat(core, friend_id)
     image_urls = [asset_data_url(asset_id) for asset_id in draft.asset_ids]
     if draft.reply:
         assistant = await start_reply(
@@ -737,6 +725,22 @@ async def send_message(
         "user_message": await message_with_assets(core, user["record"]),
         "reply_message": assistant,
     }
+
+
+async def pause_life_for_chat(core: CoreClient, friend_id: str) -> None:
+    life = await read_life(core, friend_id)
+    if life.get("paused_by_chat") and life.get("paused_until") is None:
+        return
+    await core.write(
+        "life",
+        "friend_life",
+        "update" if life.get("created_at") else "create",
+        {
+            "friend_id": friend_id,
+            "paused_by_chat": 1,
+            "paused_until": (datetime.now(UTC) + timedelta(minutes=30)).isoformat(),
+        },
+    )
 
 
 @app.get("/api/v1/messages/{message_id}/stream")

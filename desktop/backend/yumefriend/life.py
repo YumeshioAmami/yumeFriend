@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime
+import json
+import os
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -51,10 +52,13 @@ async def get_life(request: Request, friend_id: str) -> dict[str, Any]:
         filter={"friend_id": friend_id},
         limit=100,
     )
+    values = await read_life_settings(client)
     return {
         "friend_life": life,
         "projects": projects.get("items", []),
         "activities": activities.get("items", []),
+        "device_id": os.getenv("YUMEFRIEND_DEVICE_ID", ""),
+        "life_owner_device_id": values.get("life_owner_device_id", ""),
     }
 
 
@@ -92,11 +96,22 @@ async def pause_life(request: Request, friend_id: str) -> dict[str, Any]:
     data = {
         "friend_id": friend_id,
         "paused_by_chat": 1,
-        "paused_until": datetime.now().astimezone().isoformat(),
+        "paused_until": None,
     }
     op = "update" if life.get("created_at") else "create"
     result = await client.write("life", "friend_life", op, data)
     return result["record"]
+
+
+async def read_life_settings(client: CoreClient) -> dict[str, Any]:
+    settings = await client.read_all("settings", "settings", limit=200)
+    values: dict[str, Any] = {}
+    for item in settings.get("items", []):
+        try:
+            values[item["key"]] = json.loads(item["value_json"])
+        except (json.JSONDecodeError, KeyError):
+            pass
+    return values
 
 
 @router.post("/friends/{friend_id}/life/resume")

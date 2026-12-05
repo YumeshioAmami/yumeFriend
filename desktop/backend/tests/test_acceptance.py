@@ -6,6 +6,7 @@ import socket
 import sqlite3
 import subprocess
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,9 +16,189 @@ from starlette.requests import Request
 
 from yumefriend.context import load_prompt_context
 from yumefriend.core import CoreClient
-from yumefriend.main import delete_friend_records, messages
+from yumefriend.life import pause_life, read_life, resume_life
+from yumefriend.life_engine import life_is_paused, life_step
+from yumefriend.main import delete_friend_records, messages, pause_life_for_chat
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("case,activity_count,share_count", [
+    ("share", 1, 1),
+    ("rest", 0, 0),
+    ("wrong_owner", 0, 0),
+    ("no_body", 0, 0),
+    ("network_error", 0, 0),
+    ("no_connection", 1, 0),
+    ("silence", 1, 0),
+    ("cooldown", 1, 0),
+    ("three_unanswered", 1, 0),
+    ("chat_during_read", 1, 0),
+])
+def test_life_reads_body_before_recording_and_sharing(host, monkeypatch, case, activity_count, share_count):
+    from yumefriend import life_engine
+    from yumefriend.chat import ModelConfig
+
+    _, _, base = host
+    prompts = []
+    reflection = {
+        "observation": "正文中的实际观察", "reaction": "我想继续弄明白", "user_connection": "之前一起聊过",
+        "last_thought": "下次看看另一个解释", "open_question": "原因是什么？", "share": True,
+        "message": "刚读到一个有意思的解释<<<MSG>>>想起我们之前聊过的事",
+    }
+    if case == "no_connection":
+        reflection["user_connection"] = ""
+    if case == "silence":
+        reflection["message"] = "[沉默]"
+    responses = iter([
+        {"action": "rest" if case == "rest" else "explore", "query": "一个具体的好奇", "topic": "好奇"},
+        {"index": 0}, reflection,
+    ])
+
+    async def config(_):
+        return ModelConfig("", "test-key", "test-model")
+
+    async def complete(client, model, system, user):
+        prompts.append(json.loads(user))
+        return next(responses)
+
+    async def search(query, limit):
+        return [{"title": "候选", "url": "https://example.org/article", "snippet": "仅是搜索摘要"}]
+
+    async def verify():
+        nonlocal responses
+        core = CoreClient(base + "/core/v1")
+        try:
+            async def read(url):
+                if case == "network_error":
+                    raise httpx.ConnectError("正文连接失败")
+                if case == "chat_during_read":
+                    await core.write("chat", "messages", "create", {
+                        "friend_id": "other", "role": "user", "kind": "chat", "content": "在吗",
+                        "proactive": 0, "status": "completed",
+                    })
+                return None if case == "no_body" else {
+                    "url": url, "title": "原文", "text": "正文中的实际观察与原因，绝不是搜索摘要。",
+                }
+
+            monkeypatch.setattr(life_engine, "read_webpage", read)
+            await core.write("settings", "settings", "create", {
+                "scope": "product", "owner_id": "yumeFriend", "key": "life_owner_device_id",
+                "value_json": json.dumps("other" if case == "wrong_owner" else "test-host"),
+            })
+            if case == "cooldown":
+                await core.write("life", "friend_life", "create", {
+                    "friend_id": "f", "last_share_at": datetime.now(UTC).isoformat(),
+                })
+            if case == "three_unanswered":
+                for index in range(3):
+                    await core.write("chat", "messages", "create", {
+                        "friend_id": "f", "role": "assistant", "kind": "chat", "content": str(index),
+                        "proactive": 1, "status": "completed",
+                    })
+            step = life_step(core, {"id": "f", "name": "朋友", "life_enabled": 1}, "test-host", {
+                    "life_owner_device_id": "other" if case == "wrong_owner" else "test-host",
+                    "life_share_chance": 1,
+                })
+            if case == "network_error":
+                with pytest.raises(httpx.ConnectError):
+                    await step
+            else:
+                await step
+            activities = (await core.read_all("life", "life_activities"))["items"]
+            shares = (await core.read_all("chat", "messages", {"friend_id": "f"}))["items"]
+            assert len(activities) == activity_count
+            assert len(shares) == share_count + (3 if case == "three_unanswered" else 0)
+            if activity_count:
+                assert prompts[-1]["full_webpage_text"] == "正文中的实际观察与原因，绝不是搜索摘要。"
+                project = (await core.read_all("life", "life_projects"))["items"][0]
+                assert project["content_depth"] == "full_text"
+                assert project["step_count"] == 1
+                assert project["open_question"] == "原因是什么？"
+                evidence = json.loads(activities[0]["tool_calls_json"])
+                assert evidence[-1]["tool"] == "read_webpage"
+            if share_count:
+                life = await read_life(core, "f")
+                assert life["last_activity_at"] and life["last_share_at"]
+                assert shares[0]["proactive"] == 1
+                await core.write("settings", "settings", "create", {
+                    "scope": "product", "owner_id": "yumeFriend", "key": "sync_pairing_enabled",
+                    "value_json": "true",
+                })
+                pair = await core.http.post(base + "/peer/v1/pair/request", json={
+                    "product_id": "yumeFriend", "device_id": "phone", "protocol_version": 1,
+                })
+                pair.raise_for_status()
+                pull = await core.http.post(base + "/peer/v1/pull", headers={
+                    "X-YF-Peer-Token": pair.json()["pair_secret"],
+                }, json={"device_id": "phone", "module_ids": ["chat", "life"]})
+                pull.raise_for_status()
+                changes = pull.json()["changes"]
+                assert {row["module_id"] for row in changes} == {"chat", "life"}
+                assert shares[0]["id"] in json.dumps(changes)
+                assert activities[0]["id"] in json.dumps(changes)
+                responses = iter([
+                    {"action": "continue", "project_id": project["id"]}, {"index": 0}, reflection,
+                ])
+                await core.write("chat", "messages", "create", {
+                    "friend_id": "f", "role": "user", "kind": "chat", "content": "继续看看吧",
+                    "proactive": 0, "status": "completed",
+                })
+                with sqlite3.connect(host[1]) as db:
+                    for role, minutes in [("assistant", 32), ("user", 31)]:
+                        db.execute("UPDATE messages SET created_at = ? WHERE role = ?", (
+                            (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat(), role,
+                        ))
+                await life_step(core, {"id": "f", "life_enabled": 1}, "test-host", {
+                    "life_owner_device_id": "test-host", "life_share_chance": 0,
+                })
+                projects = (await core.read_all("life", "life_projects"))["items"]
+                assert len(projects) == 1 and projects[0]["step_count"] == 2
+                for action, status in [("rest", "resting"), ("finish", "completed")]:
+                    responses = iter([{"action": action, "project_id": project["id"]}])
+                    await life_step(core, {"id": "f", "life_enabled": 1}, "test-host", {
+                        "life_owner_device_id": "test-host", "life_share_chance": 0,
+                    })
+                    assert (await core.read_all("life", "life_projects"))["items"][0]["status"] == status
+        finally:
+            await core.close()
+
+    monkeypatch.setattr(life_engine, "load_model_config", config)
+    monkeypatch.setattr(life_engine, "complete_json", complete)
+    monkeypatch.setattr(life_engine, "bing_search", search)
+    asyncio.run(verify())
+
+
+def test_chat_quiet_period_is_30_minutes_and_preserves_manual_pause(host):
+    _, database, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        request = Request({"type": "http", "app": SimpleNamespace(state=SimpleNamespace(core=core))})
+        try:
+            await pause_life(request, "manual")
+            await pause_life_for_chat(core, "manual")
+            manual = await read_life(core, "manual")
+            assert manual["paused_until"] is None
+            assert await life_is_paused(core, manual)
+            await resume_life(request, "manual")
+            assert not await life_is_paused(core, await read_life(core, "manual"))
+            await pause_life_for_chat(core, "chat")
+            chat = await read_life(core, "chat")
+            assert 29 * 60 < (datetime.fromisoformat(chat["paused_until"]) - datetime.now(UTC)).total_seconds() <= 30 * 60
+            await core.write("chat", "messages", "create", {
+                "friend_id": "chat", "role": "user", "kind": "chat", "content": "你好",
+                "proactive": 0, "status": "completed",
+            })
+            assert await life_is_paused(core, await read_life(core, "other"))
+            with sqlite3.connect(database) as db:
+                db.execute("UPDATE messages SET created_at = ?", ((datetime.now(UTC) - timedelta(minutes=31)).isoformat(),))
+                db.execute("UPDATE friend_life SET paused_until = ? WHERE friend_id = 'chat'", ((datetime.now(UTC) - timedelta(minutes=1)).isoformat(),))
+            assert not await life_is_paused(core, await read_life(core, "chat"))
+            assert not await life_is_paused(core, await read_life(core, "other"))
+        finally:
+            await core.close()
+    asyncio.run(verify())
 
 
 @pytest.fixture

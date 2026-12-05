@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import base64
 import io
 import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -356,14 +358,55 @@ async def bing_search(query: str, limit: int = 5) -> list[dict[str, Any]]:
         snippet = result.select_one(".b_caption p")
         if link is None:
             continue
+        url = link.get("href", "")
+        parsed = urlparse(url)
+        if parsed.hostname == "www.bing.com" and parsed.path == "/ck/a":
+            target = parse_qs(parsed.query).get("u", [""])[0]
+            if target.startswith("a1"):
+                encoded = target[2:]
+                url = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
         items.append(
             {
                 "title": link.get_text(" ", strip=True),
-                "url": link.get("href", ""),
+                "url": url,
                 "snippet": snippet.get_text(" ", strip=True) if snippet else "",
             }
         )
     return items
+
+
+async def read_webpage(url: str) -> dict[str, str] | None:
+    async with httpx.AsyncClient(
+        timeout=20,
+        headers={"User-Agent": "Mozilla/5.0"},
+        follow_redirects=True,
+    ) as client:
+        response = await client.get(url)
+        response.raise_for_status()
+    if "html" not in response.headers.get("content-type", "").casefold():
+        return None
+    soup = BeautifulSoup(response.text, "html.parser")
+    for node in soup.select("script, style, nav, header, footer, aside, form, noscript, svg"):
+        node.decompose()
+    content = max(
+        (
+            node.get_text("\n", strip=True)
+            for node in soup.select("article, main, [role=main]")
+        ),
+        key=len,
+        default="",
+    )
+    if not content:
+        paragraphs = [node.get_text(" ", strip=True) for node in soup.select("body p")]
+        content = "\n".join(value for value in paragraphs if value)
+    if not content:
+        return None
+    title = soup.select_one("article h1, main h1, h1") or soup.title
+    return {
+        "url": str(response.url),
+        "title": title.get_text(" ", strip=True) if title else "",
+        "text": content,
+    }
 
 
 def native_tool_specs(enabled_modules: set[str]) -> list[dict[str, Any]]:

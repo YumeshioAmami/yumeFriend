@@ -16,6 +16,7 @@ import {
   deleteVisualPack,
   doneThought,
   getLife,
+  saveSetting,
   getLogs,
   getStyle,
   listDocuments,
@@ -873,10 +874,13 @@ function LifePanel({ friend }: { friend: Friend }) {
   const { loadFriends } = useApp();
   const [life, setLife] = useState<LifeState | null>(null);
   const [error, setError] = useState("");
+  const [ownerDraft, setOwnerDraft] = useState("");
 
   const load = async () => {
     try {
-      setLife(await getLife(friend.id));
+      const result = await getLife(friend.id);
+      setLife(result);
+      setOwnerDraft(result.life_owner_device_id);
     } catch (reason) {
       setError(String(reason));
     }
@@ -899,6 +903,43 @@ function LifePanel({ friend }: { friend: Friend }) {
         />
         开启生活线
       </label>
+      {life && (
+        <div className="space-y-2 rounded border border-stone-200 p-3">
+          <div className="text-xs text-stone-500">本机设备 ID：{life.device_id || "未连接"}</div>
+          <label className="block text-xs text-stone-600" htmlFor="life-owner-id">活动设备 ID</label>
+          <input
+            id="life-owner-id"
+            className="w-full rounded border border-stone-300 px-2 py-1.5 text-xs"
+            value={ownerDraft}
+            onChange={(event) => setOwnerDraft(event.target.value)}
+            placeholder="填写电脑设备 ID"
+          />
+          <div className="flex gap-2">
+            <button
+              className="rounded border border-stone-300 px-3 py-1.5 text-xs text-stone-600"
+              onClick={async () => {
+                setOwnerDraft(life.device_id);
+                await saveSetting("life_owner_device_id", life.device_id);
+                await load();
+              }}
+            >
+              设为本机
+            </button>
+            <button
+              className="rounded border border-stone-300 px-3 py-1.5 text-xs text-stone-600"
+              onClick={async () => {
+                await saveSetting("life_owner_device_id", ownerDraft.trim());
+                await load();
+              }}
+            >
+              保存设备 ID
+            </button>
+          </div>
+          <div className="text-[11px] text-stone-500">
+            当前活动设备：{life.life_owner_device_id || "未设置，生活引擎暂停"}
+          </div>
+        </div>
+      )}
       <div className="flex gap-2">
         <button
           className="rounded border border-stone-300 px-3 py-1.5 text-xs text-stone-600"
@@ -930,6 +971,8 @@ function LifePanel({ friend }: { friend: Friend }) {
             {life.projects.map((project) => (
               <div key={project.id} className="text-xs text-stone-600">
                 {project.topic} · {project.status} · {project.step_count}
+                {project.last_thought && <div className="mt-1 text-stone-500">她的想法：{project.last_thought}</div>}
+                {project.open_question && <div className="text-stone-500">还在想：{project.open_question}</div>}
               </div>
             ))}
           </div>
@@ -939,6 +982,17 @@ function LifePanel({ friend }: { friend: Friend }) {
               <div key={activity.id} className="mt-1 rounded border border-stone-200 p-2">
                 <div className="text-xs text-stone-800">{activity.title}</div>
                 <div className="mt-1 text-[11px] text-stone-500">{activity.summary}</div>
+                {activity.tool_calls_json && (
+                  <details className="mt-1 text-[11px] text-stone-500">
+                    <summary>阅读来源与证据</summary>
+                    {JSON.parse(activity.tool_calls_json).filter((entry: { tool: string }) => entry.tool === "read_webpage").map((entry: { url: string; title: string; content_chars: number }) => (
+                      <div key={entry.url} className="mt-1 break-all">
+                        <a href={entry.url} target="_blank" rel="noreferrer">{entry.title || entry.url}</a>
+                        <div>已读取正文 · {entry.content_chars} 字符</div>
+                      </div>
+                    ))}
+                  </details>
+                )}
               </div>
             ))}
           </div>
