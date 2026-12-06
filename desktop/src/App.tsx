@@ -1851,7 +1851,7 @@ export default function App() {
                     {friend.name}
                   </span>
                   <span className="mt-0.5 block truncate text-[11px] text-[var(--muted)]">
-                    {friend.personality || "还没聊过"}
+                    {friend.last_message_preview || "还没聊过"}
                   </span>
                 </span>
                 {friend.unread_count ? (

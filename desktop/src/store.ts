@@ -220,6 +220,9 @@ export const useApp = create<AppState>((set, get) => ({
       const result = await sendMessage(friendId, content, assetIds);
       set((state) => ({
         messages: [...state.messages, result.user_message, result.reply_message],
+        friends: state.friends.map((friend) => friend.id === friendId
+          ? { ...friend, last_message_preview: messagePreview(result.user_message.content) }
+          : friend),
       }));
       listenReply(result.reply_message);
     } catch (error) {
@@ -406,6 +409,10 @@ export const useApp = create<AppState>((set, get) => ({
   },
 }));
 
+function messagePreview(content: string): string {
+  return content.replaceAll("<<<MSG>>>", " ").replace(/\s+/g, " ").trim();
+}
+
 function listenReply(replyMessage: Message) {
   const source = new EventSource(streamUrl(replyMessage.id));
   let closed = false;
@@ -418,6 +425,11 @@ function listenReply(replyMessage: Message) {
           ? { ...message, content: message.content + data.text }
           : message,
       ),
+      friends: state.friends.map((friend) => friend.id === replyMessage.friend_id
+        ? { ...friend, last_message_preview: messagePreview(
+          (state.messages.find((message) => message.id === replyMessage.id)?.content ?? "") + data.text,
+        ) }
+        : friend),
     }));
   });
 
@@ -428,6 +440,10 @@ function listenReply(replyMessage: Message) {
         message.id === replyMessage.id ? data.message : message,
       ),
       sending: false,
+      friends: state.friends.map((friend) =>
+        friend.id === data.message.friend_id && data.message.content.trim()
+          ? { ...friend, last_message_preview: messagePreview(data.message.content) }
+          : friend),
     }));
     closed = true;
     source.close();

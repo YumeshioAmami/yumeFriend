@@ -408,6 +408,16 @@ async def friends(request: Request) -> dict[str, Any]:
             for message in messages.get("items", [])
             if message.get("role") != "user" and not message.get("read_at")
         )
+        latest = max(
+            (message for message in messages.get("items", [])
+             if message.get("role") in {"user", "assistant"}
+             and message.get("content", "").strip()),
+            key=lambda message: (message.get("created_at", ""), message.get("id", "")),
+            default={},
+        )
+        item["last_message_preview"] = " ".join(
+            latest.get("content", "").replace("<<<MSG>>>", " ").split()
+        )
         enriched.append(await message_with_assets(core, item))
     return {"items": enriched, "next_cursor": None}
 

@@ -11,6 +11,7 @@ export type Friend = {
   voice_id?: string | null;
   voice_reply_enabled?: number;
   unread_count?: number;
+  last_message_preview?: string;
   created_at: string;
   visual_mode?: string;
   visual_pack_id?: string | null;

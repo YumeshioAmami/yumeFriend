@@ -18,9 +18,44 @@ from yumefriend.context import load_prompt_context
 from yumefriend.core import CoreClient
 from yumefriend.life import pause_life, read_life, resume_life
 from yumefriend.life_engine import life_is_paused, life_step
-from yumefriend.main import delete_friend_records, messages, pause_life_for_chat
+from yumefriend.main import delete_friend_records, friends, messages, pause_life_for_chat
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_friend_list_previews_latest_message_instead_of_personality(host):
+    _, _, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        request = Request({"type": "http", "app": SimpleNamespace(state=SimpleNamespace(core=core))})
+        try:
+            for friend_id in ["chat", "empty"]:
+                await core.write("friend", "friends", "create", {
+                    "id": friend_id, "name": friend_id, "personality": "不该显示的人设",
+                })
+            for message_id, role, content in [
+                ("a", "user", "用户消息"), ("b", "assistant", "最新<<<MSG>>>回复\n 第二句"),
+                ("c", "assistant", ""), ("d", "system", "系统消息"),
+            ]:
+                await core.write("chat", "messages", "create", {
+                    "id": message_id, "friend_id": "chat", "role": role, "kind": "chat",
+                    "content": content, "status": "completed", "proactive": 0,
+                    "created_at": "2026-12-06T00:00:00Z",
+                })
+            rows = {item["id"]: item for item in (await friends(request))["items"]}
+            assert rows["chat"]["last_message_preview"] == "最新 回复 第二句"
+            assert rows["empty"]["last_message_preview"] == ""
+            await core.write("chat", "messages", "create", {
+                "id": "e", "friend_id": "chat", "role": "user", "kind": "chat",
+                "content": "新的用户消息", "status": "completed", "proactive": 0,
+                "created_at": "2026-12-06T00:00:01Z",
+            })
+            rows = {item["id"]: item for item in (await friends(request))["items"]}
+            assert rows["chat"]["last_message_preview"] == "新的用户消息"
+        finally:
+            await core.close()
+    asyncio.run(verify())
 
 
 @pytest.mark.parametrize("case,activity_count,share_count", [
