@@ -27,18 +27,21 @@ class SystemBarsTest {
         val friend = repository.createFriend("系统栏验收", "", "")
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                var entry = node(friend.name)
-                while (!entry.isClickable) entry = checkNotNull(entry.parent)
-                assertTrue(entry.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-
+                click(friend.name)
                 assertFits(scenario, "返回", "发送")
-                assertTrue(node("沉浸").performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                assertTrue(node("横屏").performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                click("沉浸")
+                click("横屏")
                 assertFits(scenario, "竖屏", "退出沉浸", "（她在等你说话）")
             }
         } finally {
             repository.deleteFriend(friend)
         }
+    }
+
+    private fun click(label: String) {
+        var control = node(label)
+        while (!control.isClickable) control = checkNotNull(control.parent)
+        assertTrue(control.performAction(AccessibilityNodeInfo.ACTION_CLICK), "无法点击 $label")
     }
 
     private fun assertFits(scenario: ActivityScenario<MainActivity>, vararg labels: String) {

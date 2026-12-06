@@ -33,6 +33,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,6 +49,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -145,11 +147,11 @@ private fun SystemBarAppearance(darkBackground: Boolean) {
     }
 }
 
-private enum class ChatPanel {
-    MEMORY,
-    PERSONA,
-    SCHEDULE,
-    KNOWLEDGE,
+private enum class ChatPanel(val title: String) {
+    MEMORY("记忆"),
+    PERSONA("人格"),
+    SCHEDULE("日程"),
+    KNOWLEDGE("知识"),
 }
 
 @Composable
@@ -544,7 +546,7 @@ private fun ChatScreen(
     if (currentPanel != null) {
         Column(safePage) {
             TopAppBar(
-                title = { Text(currentPanel.name) },
+                title = { Text(currentPanel.title) },
                 navigationIcon = { TextButton(onClick = { panel = null }) { Text("返回") } },
             )
             when (currentPanel) {
@@ -559,77 +561,79 @@ private fun ChatScreen(
 
     Column(safePage) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onBack) {
-                Text("返回", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            IconButton(onClick = onBack) {
+                Icon(
+                    painterResource(R.drawable.ic_back),
+                    contentDescription = "返回",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                )
             }
             Avatar(friend.name, friend.avatarAssetId, 34)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(friend.name, fontSize = 22.sp)
+                Text(
+                    friend.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                     if (friend.presence) "现在在线 · 想聊点什么" else "不在场",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+            TextButton(onClick = { immersive = true }) { Text("沉浸") }
         }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            buildList {
-                if (features.memory) add("记忆" to ChatPanel.MEMORY)
-                add("人格" to ChatPanel.PERSONA)
-                if (features.schedule) add("日程" to ChatPanel.SCHEDULE)
-                if (features.knowledge) add("知识" to ChatPanel.KNOWLEDGE)
-            }.forEach { (label, target) ->
-                Text(
-                    label,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    modifier = Modifier.clickable { panel = target }.padding(vertical = 2.dp),
-                )
+            val panels = buildList {
+                if (features.memory) add(ChatPanel.MEMORY)
+                add(ChatPanel.PERSONA)
+                if (features.schedule) add(ChatPanel.SCHEDULE)
+                if (features.knowledge) add(ChatPanel.KNOWLEDGE)
             }
-            if (features.voice) {
-                Text(
-                    if (speaking) "重播" else "语音",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    modifier = Modifier.clickable {
-                        val text = messages.lastOrNull { it.role == "assistant" }?.content.orEmpty()
-                        if (text.isNotBlank()) speak("reply", text)
-                    }.padding(vertical = 2.dp),
-                )
-                if (speaking) {
-                    Text(
-                        "停止",
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 12.sp,
-                        modifier = Modifier.clickable {
-                            tts.stop()
-                            speaking = false
-                        }.padding(vertical = 2.dp),
-                    )
+            for (target in panels) {
+                TextButton(
+                    onClick = { panel = target },
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Text(target.title, color = MaterialTheme.colorScheme.onBackground)
                 }
             }
-            Text(
-                "沉浸",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
-                modifier = Modifier.clickable { immersive = true }.padding(vertical = 2.dp),
-            )
+            if (features.voice) {
+                TextButton(
+                    onClick = {
+                        val text = messages.lastOrNull { it.role == "assistant" }?.content.orEmpty()
+                        if (text.isNotBlank()) speak("reply", text)
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Text(if (speaking) "重播" else "语音", color = MaterialTheme.colorScheme.onBackground)
+                }
+                if (speaking) {
+                    TextButton(onClick = {
+                        tts.stop()
+                        speaking = false
+                    }) {
+                        Text("停止")
+                    }
+                }
+            }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             if (nextCursor != null) {
                 item {
@@ -1079,53 +1083,63 @@ private fun MessageRow(
     onRetry: () -> Unit,
     onSpeak: () -> Unit,
 ) {
+    if (message.role == "system") {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text(
+                message.content,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
     val assistant = message.role == "assistant"
-    val bubbles = message.content.split("<<<MSG>>>").map { it.trim() }.filter { it.isNotEmpty() }
+    val paragraphs = message.content.split("<<<MSG>>>").map { it.trim() }.filter { it.isNotEmpty() }
     Row(
         modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (assistant) Arrangement.Start else Arrangement.End,
         verticalAlignment = Alignment.Top,
     ) {
         if (assistant) {
             Avatar(friendName, friendAvatarId, 28)
-            Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier
-                    .width(1.dp)
-                    .height(22.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant),
-            )
             Spacer(Modifier.width(10.dp))
         }
-        Column(
-            modifier = Modifier.weight(1f).padding(vertical = 1.dp),
-            horizontalAlignment = if (assistant) Alignment.Start else Alignment.End,
+        Row(
+            modifier = Modifier.widthIn(max = 560.dp)
+                .fillMaxWidth(if (assistant) 1f else 0.88f)
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = if (assistant) Arrangement.Start else Arrangement.End,
         ) {
-            if (bubbles.isEmpty() && message.status == "streaming") {
-                Text("……", style = MaterialTheme.typography.bodyLarge)
-            }
-            bubbles.forEachIndexed { index, bubble ->
-                if (index > 0) Spacer(Modifier.height(4.dp))
-                Text(
-                    text = bubble,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp, lineHeight = 25.sp),
-                )
-            }
-            sourceSummary(message.sourcesJson)?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall)
-            }
-            toolSummary(message.toolCallsJson)?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall)
-            }
-            if (assistant && voiceEnabled && message.content.isNotBlank() && ttsReady) {
-                TextButton(onClick = onSpeak, modifier = Modifier.height(28.dp)) {
-                    Text("朗读", style = MaterialTheme.typography.labelSmall)
+            val rule = Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant)
+            if (assistant) Box(rule)
+            Column(
+                modifier = Modifier.weight(1f, fill = false).padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (paragraphs.isEmpty() && message.status == "streaming") {
+                    Text("……", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground)
+                }
+                for (paragraph in paragraphs) {
+                    Text(paragraph, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground)
+                }
+                sourceSummary(message.sourcesJson)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                toolSummary(message.toolCallsJson)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (assistant && voiceEnabled && message.content.isNotBlank() && ttsReady) {
+                    TextButton(onClick = onSpeak, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(0.dp)) {
+                        Text("朗读", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (assistant && (message.status == "error" || message.status == "partial")) {
+                    TextButton(onClick = onRetry, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(0.dp)) {
+                        Text("重试", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
-            if (assistant && (message.status == "error" || message.status == "partial")) {
-                TextButton(onClick = onRetry, modifier = Modifier.height(28.dp)) {
-                    Text("重试", style = MaterialTheme.typography.labelSmall)
-                }
-            }
+            if (!assistant) Box(rule)
         }
     }
 }
