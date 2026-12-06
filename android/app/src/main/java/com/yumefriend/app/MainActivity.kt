@@ -22,6 +22,7 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,15 +36,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -75,6 +80,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +96,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -100,6 +107,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import com.yume.core.GrantRequest
 import java.time.LocalDate
 import java.time.LocalTime
@@ -116,6 +124,7 @@ import org.json.JSONObject
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -123,6 +132,16 @@ class MainActivity : ComponentActivity() {
         }
         val repository = (application as YumeApp).repository
         setContent { YumeRoot(repository) }
+    }
+}
+
+@Composable
+private fun SystemBarAppearance(darkBackground: Boolean) {
+    val activity = LocalContext.current as Activity
+    SideEffect {
+        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        controller.isAppearanceLightStatusBars = !darkBackground
+        controller.isAppearanceLightNavigationBars = !darkBackground
     }
 }
 
@@ -171,7 +190,9 @@ private fun YumeRoot(repository: YumeRepository) {
                 onFriendUpdated = { reload() },
             )
         } else {
+            SystemBarAppearance(theme.mode == "dark")
             Scaffold(
+                modifier = Modifier.background(MaterialTheme.colorScheme.background).safeDrawingPadding(),
                 bottomBar = {
                     Column {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -510,14 +531,18 @@ private fun ChatScreen(
         runReply(repository.retryMessage(user.id))
     }
 
+    SystemBarAppearance(immersive || MaterialTheme.colorScheme.background.luminance() < 0.5f)
     if (immersive) {
         ImmersiveScreen(repository, friend, features, messages) { immersive = false }
         return
     }
 
+    val safePage = Modifier.fillMaxSize()
+        .background(MaterialTheme.colorScheme.background)
+        .safeDrawingPadding()
     val currentPanel = panel
     if (currentPanel != null) {
-        Column(Modifier.fillMaxSize()) {
+        Column(safePage) {
             TopAppBar(
                 title = { Text(currentPanel.name) },
                 navigationIcon = { TextButton(onClick = { panel = null }) { Text("返回") } },
@@ -532,7 +557,7 @@ private fun ChatScreen(
         return
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(safePage) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -876,6 +901,8 @@ private fun ImmersiveScreen(
         .fillMaxWidth(if (landscape) 0.55f else 0.82f)
         .fillMaxHeight(if (landscape) 0.9f else 0.72f)
     val live2dHeight = LocalConfiguration.current.screenHeightDp.dp * if (landscape) 0.82f else 0.62f
+    val topInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    val bottomInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
     Box(Modifier.fillMaxSize().background(Color(0xFF0D0D10))) {
         if (backgroundPath.isNotBlank()) {
             AssetImage(
@@ -924,7 +951,7 @@ private fun ImmersiveScreen(
             },
             color = Color.White.copy(alpha = 0.5f),
             fontSize = 12.sp,
-            modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(20.dp),
+            modifier = Modifier.align(Alignment.TopStart).windowInsetsPadding(topInsets).padding(20.dp),
         )
         Text(
             "退出沉浸",
@@ -932,7 +959,7 @@ private fun ImmersiveScreen(
             fontSize = 12.sp,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .statusBarsPadding()
+                .windowInsetsPadding(topInsets)
                 .padding(16.dp)
                 .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(4.dp))
                 .clickable(onClick = onExit)
@@ -944,7 +971,7 @@ private fun ImmersiveScreen(
             fontSize = 12.sp,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .statusBarsPadding()
+                .windowInsetsPadding(topInsets)
                 .padding(top = 16.dp, end = 116.dp)
                 .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(4.dp))
                 .clickable {
@@ -957,7 +984,7 @@ private fun ImmersiveScreen(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         )
         Column(
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding(),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(bottomInsets),
         ) {
             HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
             Column(
