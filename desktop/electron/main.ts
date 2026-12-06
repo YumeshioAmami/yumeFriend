@@ -22,7 +22,8 @@ let zoomFactor = 1;
 let petScale = 1;
 let petSaveTimer: NodeJS.Timeout | null = null;
 
-const userDataDir = path.join(app.isPackaged ? path.dirname(app.getPath("exe")) : repoRoot, "user_data");
+const dataRoot = app.isPackaged ? path.resolve(path.dirname(app.getPath("exe")), "..") : repoRoot;
+const userDataDir = path.join(dataRoot, "user_data");
 const petStateFile = path.join(userDataDir, "pet_window.json");
 const PET_BASE_WIDTH = 320;
 const PET_BASE_HEIGHT = 660;
