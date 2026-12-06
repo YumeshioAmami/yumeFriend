@@ -136,6 +136,11 @@ async def get_document(request: Request, document_id: str) -> dict[str, Any]:
 async def delete_document(request: Request, document_id: str) -> Response:
     client = core(request)
     await read_doc(client, document_id)
+    chunks = await client.read_all("document", "document_chunks", filter={"document_id": document_id})
+    for chunk in chunks["items"]:
+        await client.write("document", "document_chunks", "delete", {
+            "document_id": document_id, "seq": chunk["seq"],
+        })
     await client.write("document", "documents", "delete", {"id": document_id})
     return Response(status_code=204)
 

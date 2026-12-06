@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 @pytest.mark.parametrize("entity,draft,patch", [
     ("memories", {"content": "原始记忆", "kind": "fact", "layer": "long_term"}, {"content": "修改后的记忆"}),
-    ("schedules", {"title": "原始日程", "date_local": "2099-01-01"}, {"title": "修改后的日程"}),
+    ("schedules", {"title": "原始日程", "date_local": "2099-01-01", "time_local": "10:00"}, {"title": "修改后的日程"}),
     ("thoughts", {"content": "原始纸条"}, {"content": "修改后的纸条"}),
 ])
 def test_panel_edit_and_delete_persist_through_real_api(host, entity, draft, patch):
@@ -49,6 +49,12 @@ def test_panel_edit_and_delete_persist_through_real_api(host, entity, draft, pat
                 changed.raise_for_status()
                 listed = (await client.get(f"friends/f/{entity}")).json()["items"]
                 assert all(listed[0][key] == value for key, value in patch.items())
+                if entity == "schedules":
+                    assert listed[0]["time_local"] == "10:00"
+                    cleared = await client.patch(f"schedules/{record_id}", json={"time_local": None})
+                    cleared.raise_for_status()
+                    assert cleared.json()["time_local"] is None
+                    assert (await client.get(f"schedules/{record_id}")).json()["time_local"] is None
                 deleted = await client.delete(f"{entity}/{record_id}")
                 assert deleted.status_code == 204, deleted.text
                 assert (await client.get(f"friends/f/{entity}")).json()["items"] == []
@@ -85,9 +91,19 @@ def test_other_panel_delete_routes_persist(host):
                     ("voice", "voices", "voices", {"name": "测试音色", "provider": "openai", "config_json": "{}"}),
                 ]:
                     record = (await core.write(module, entity, "create", draft))["record"]
+                    if entity == "documents":
+                        for seq in range(2):
+                            await core.write(module, "document_chunks", "create", {
+                                "document_id": record["id"], "seq": seq, "friend_id": "f", "text": "待删除正文",
+                            })
+                        search = "friends/f/documents/search"
+                        query = {"query": "待删除正文"}
+                        assert len((await client.post(search, json=query)).json()["items"]) == 2
                     deleted = await client.delete(f"{path}/{record['id']}")
                     assert deleted.status_code == 204, deleted.text
                     assert (await core.read(module, entity, {"id": record["id"]}))["items"] == []
+                    if entity == "documents":
+                        assert (await client.post(search, json=query)).json()["items"] == []
         finally:
             await core.close()
     asyncio.run(verify())

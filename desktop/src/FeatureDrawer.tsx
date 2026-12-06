@@ -666,6 +666,7 @@ function KnowledgePanel({ friendId }: { friendId: string }) {
         onChange={async (event) => {
           const file = event.target.files?.[0];
           if (!file) return;
+          setError("");
           try {
             await uploadDocument(friendId, file);
             await load();
@@ -686,8 +687,13 @@ function KnowledgePanel({ friendId }: { friendId: string }) {
         <button
           className="rounded border border-stone-300 px-3 py-1.5 text-xs text-stone-600"
           onClick={async () => {
-            const result = await searchDocuments(friendId, query);
-            setHits(result.items);
+            setError("");
+            try {
+              const result = await searchDocuments(friendId, query);
+              setHits(result.items);
+            } catch (reason) {
+              setError(String(reason));
+            }
           }}
         >
           检索
@@ -718,6 +724,7 @@ function KnowledgePanel({ friendId }: { friendId: string }) {
                 setError("");
                 try {
                   await deleteDocument(document.id);
+                  setHits((items) => items.filter((hit) => hit.document_id !== document.id));
                   await load();
                 } catch (reason) {
                   setError(String(reason));

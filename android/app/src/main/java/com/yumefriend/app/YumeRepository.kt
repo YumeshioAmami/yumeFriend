@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +50,7 @@ data class Friend(
     val unreadCount: Int = 0,
     val visualMode: String = "none",
     val visualPackId: String? = null,
+    val lastMessagePreview: String = "",
 )
 
 data class Message(
@@ -199,8 +201,19 @@ class YumeRepository(
         visualPackId = item.str("visual_pack_id").ifBlank { null },
     )
 
+    fun friendListChanges() = core.events(core.eventHistory().lastOrNull()?.id).filter {
+        it.type == "sync.status" || (it.type == "module.changed" && it.sourceModule in setOf("chat", "friend"))
+    }
+
     fun friends(): List<Friend> {
-        val unread = read("chat", "messages", limit = 1_000_000)
+        val messages = read("chat", "messages", limit = 1_000_000)
+        val previews = messages.filter { it.str("role") in setOf("user", "assistant") && it.str("content").isNotBlank() }
+            .groupBy { it.str("friend_id") }
+            .mapValues { (_, items) ->
+                items.maxWith(compareBy({ it.str("created_at") }, { it.str("id") }))
+                    .str("content").replace("<<<MSG>>>", " ").replace(Regex("\\s+"), " ").trim()
+            }
+        val unread = messages
             .filter { it.str("role") != "user" && it.str("read_at").isBlank() }
             .groupingBy { it.str("friend_id") }
             .eachCount()
@@ -208,7 +221,7 @@ class YumeRepository(
             .sortedBy { it.str("created_at") }
             .map {
                 Friend("", "", "", "", null, null, false, true, "").fromJson(it)
-                    .copy(unreadCount = unread[it.str("id")] ?: 0)
+                    .copy(unreadCount = unread[it.str("id")] ?: 0, lastMessagePreview = previews[it.str("id")].orEmpty())
             }
     }
 
@@ -766,6 +779,16 @@ class YumeRepository(
             start = end - 100
             index += 1
         }
+    }
+
+    fun deleteDocument(documentId: String) {
+        read("document", "document_chunks", mapOf("document_id" to text(documentId))).forEach { chunk ->
+            write("document", "document_chunks", WriteOp.DELETE, buildJsonObject {
+                put("document_id", text(documentId))
+                put("seq", chunk.getValue("seq"))
+            })
+        }
+        write("document", "documents", WriteOp.DELETE, buildJsonObject { put("id", text(documentId)) })
     }
 
     fun searchDocuments(friendId: String, query: String): List<DocumentHit> {

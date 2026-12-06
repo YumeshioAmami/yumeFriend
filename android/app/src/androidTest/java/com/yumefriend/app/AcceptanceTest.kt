@@ -206,6 +206,43 @@ class AcceptanceTest {
     }
 
     @Test
+    fun friendListPreviewsLatestMessageWithContent() = runBlocking {
+        val friend = repo.createFriend("chat", "人设", "")
+        val emptyFriend = repo.createFriend("empty", "人设", "")
+        for ((id, role, content) in listOf(
+            Triple("a", "user", "用户消息"),
+            Triple("b", "assistant", "最新<<<MSG>>>回复\n 第二句"),
+            Triple("c", "assistant", ""),
+            Triple("d", "system", "系统消息"),
+        )) {
+            write("chat", "messages", "id" to id, "friend_id" to friend.id, "role" to role,
+                "kind" to "chat", "content" to content, "created_at" to "2026-12-06T00:00:00Z")
+        }
+        val previews = repo.friends().associate { it.id to it.lastMessagePreview }
+        assertEquals("最新 回复 第二句", previews[friend.id])
+        assertEquals("", previews[emptyFriend.id])
+    }
+
+    @Test
+    fun deletingDocumentRemovesItsChunksFromSearch() = runBlocking {
+        val friend = repo.createFriend("chat", "", "")
+        repo.importDocument(friend.id, "delete.txt", "txt", "needle ".repeat(140))
+        repo.importDocument(friend.id, "keep.txt", "txt", "needle")
+        val documents = repo.documents(friend.id).associateBy { it.name }
+        val deleted = documents.getValue("delete.txt").id
+        val kept = documents.getValue("keep.txt").id
+        assertEquals(2, repo.searchDocuments(friend.id, "needle").count { it.documentId == deleted })
+        repo.deleteDocument(deleted)
+        assertEquals(listOf(kept), repo.documents(friend.id).map { it.id })
+        assertEquals(listOf(kept), repo.searchDocuments(friend.id, "needle").map { it.documentId })
+        val deletedChunks = core.pull(SyncPullRequest("other")).tombstones
+            .filter { it.entityType == "document_chunks" }
+            .map { it.entityId }
+            .toSet()
+        assertEquals(2, deletedChunks.size)
+    }
+
+    @Test
     fun readsNewestMessagesBeyondTenThousandAndPagesWithoutOverlap() {
         SQLiteDatabase.openDatabase(database.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
             db.beginTransaction()

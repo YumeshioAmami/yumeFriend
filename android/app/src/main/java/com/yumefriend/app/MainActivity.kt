@@ -76,6 +76,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,6 +86,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -98,6 +101,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.yume.core.GrantRequest
+import java.time.LocalDate
+import java.time.LocalTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -147,6 +152,13 @@ private fun YumeRoot(repository: YumeRepository) {
     }
     LaunchedEffect(features.schedule) {
         if (tab == "schedule" && !features.schedule) tab = "friends"
+    }
+    if (tab == "friends" && chatFriend == null) {
+        LaunchedEffect(repository) {
+            val changes = repository.friendListChanges()
+            friends = repository.friends()
+            changes.collect { friends = repository.friends() }
+        }
     }
 
     MaterialTheme(colorScheme = theme.scheme()) {
@@ -252,7 +264,7 @@ private fun FriendsScreen(
                     Column(Modifier.weight(1f)) {
                         Text(friend.name, fontSize = 15.sp)
                         Text(
-                            friend.personality.ifBlank { "还没聊过" },
+                            friend.lastMessagePreview.ifBlank { "还没聊过" },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall,
@@ -1181,25 +1193,33 @@ private fun openUrl(context: android.content.Context, url: String) {
 
 @Composable
 private fun MemoryPanel(repository: YumeRepository, friendId: String) {
-    val scope = rememberCoroutineScope()
-    var items by remember { mutableStateOf(repository.memories(friendId)) }
+    val editor = remember { FocusRequester() }
+    var shown by remember { mutableStateOf(repository.memories(friendId)) }
     var content by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Memory?>(null) }
     var query by remember { mutableStateOf("") }
-    var shown by remember { mutableStateOf(items) }
+    var error by remember { mutableStateOf("") }
+    fun reset() {
+        content = ""
+        editing = null
+    }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(content, { content = it }, Modifier.weight(1f), label = { Text("新记忆") })
+            OutlinedTextField(content, { content = it }, Modifier.weight(1f).focusRequester(editor), label = {
+                Text(if (editing == null) "新记忆" else "编辑记忆")
+            })
             TextButton(
                 enabled = content.isNotBlank(),
                 onClick = {
-                    scope.launch {
-                        if (editing == null) repository.addMemory(friendId, content.trim())
-                        else repository.updateMemory(editing!!, content.trim())
-                        content = ""
-                        editing = null
-                        items = repository.memories(friendId)
-                        shown = items
+                    error = ""
+                    try {
+                        val current = editing
+                        if (current == null) repository.addMemory(friendId, content.trim())
+                        else repository.updateMemory(current, content.trim())
+                        reset()
+                        shown = repository.memories(friendId)
+                    } catch (failure: Exception) {
+                        error = failure.message ?: "保存记忆失败"
                     }
                 },
             ) { Text(if (editing == null) "添加" else "保存") }
@@ -1207,20 +1227,34 @@ private fun MemoryPanel(repository: YumeRepository, friendId: String) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it }, Modifier.weight(1f), label = { Text("回忆关键词") })
             TextButton(onClick = {
-                shown = if (query.isBlank()) items else repository.recallMemories(friendId, query)
+                error = ""
+                try {
+                    shown = if (query.isBlank()) repository.memories(friendId) else repository.recallMemories(friendId, query)
+                } catch (failure: Exception) {
+                    error = failure.message ?: "回忆失败"
+                }
             }) { Text("回忆") }
         }
+        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
         LazyColumn(Modifier.weight(1f).padding(top = 8.dp)) {
             items(shown, key = { it.id }) { memory ->
                 Card(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
                     Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(memory.content, Modifier.weight(1f))
-                        TextButton(onClick = { editing = memory; content = memory.content }) { Text("改") }
                         TextButton(onClick = {
-                            scope.launch {
+                            error = ""
+                            editing = memory
+                            content = memory.content
+                            editor.requestFocus()
+                        }) { Text("改") }
+                        TextButton(onClick = {
+                            error = ""
+                            try {
                                 repository.deleteMemory(memory)
-                                items = repository.memories(friendId)
-                                shown = items
+                                if (editing?.id == memory.id) reset()
+                                shown = repository.memories(friendId)
+                            } catch (failure: Exception) {
+                                error = failure.message ?: "删除记忆失败"
                             }
                         }) { Text("删") }
                     }
@@ -1388,44 +1422,70 @@ private fun PersonaPanel(
 @Composable
 private fun SchedulePanel(repository: YumeRepository, friendId: String) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val editor = remember { FocusRequester() }
     var items by remember { mutableStateOf(repository.schedules(friendId)) }
     var title by remember { mutableStateOf("") }
     var date by remember { mutableStateOf("") }
     var time by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Schedule?>(null) }
+    var error by remember { mutableStateOf("") }
     fun reset() {
         title = ""
         date = ""
         time = ""
         editing = null
     }
+    fun settle(schedule: Schedule, reason: String) {
+        error = ""
+        try {
+            repository.settleSchedule(schedule, reason)
+            ScheduleAlarms.cancel(context, schedule.id)
+            items = repository.schedules(friendId)
+        } catch (failure: Exception) {
+            error = failure.message ?: "更新日程状态失败"
+        }
+    }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(title, { title = it }, Modifier.weight(1f), label = { Text("日程") })
+            OutlinedTextField(title, { title = it }, Modifier.weight(1f).focusRequester(editor), label = { Text("日程") })
             TextButton(
                 enabled = title.isNotBlank() && date.isNotBlank(),
-                onClick = {
-                    scope.launch {
+                onClick = save@{
+                    val dateLocal = date.trim()
+                    val timeLocal = time.trim()
+                    error = ""
+                    if (dateLocal.length != 10 || runCatching { LocalDate.parse(dateLocal) }.isFailure) {
+                        error = "请输入 YYYY-MM-DD 格式的有效日期"
+                        return@save
+                    }
+                    if (timeLocal.isNotEmpty() && (timeLocal.length != 5 ||
+                            runCatching { LocalTime.parse(timeLocal).toString() }.getOrNull() != timeLocal)) {
+                        error = "请输入 HH:MM 格式的有效时间"
+                        return@save
+                    }
+                    try {
                         val current = editing
                         val schedule = if (current == null) {
-                            repository.createSchedule(friendId, title.trim(), date.trim(), time.trim())
+                            repository.createSchedule(friendId, title.trim(), dateLocal, timeLocal)
                         } else {
-                            ScheduleAlarms.cancel(context, current.id)
-                            repository.updateSchedule(current, title.trim(), date.trim(), time.trim())
+                            repository.updateSchedule(current, title.trim(), dateLocal, timeLocal)
                         }
-                        ScheduleAlarms.schedule(context, schedule)
                         reset()
+                        if (current != null) ScheduleAlarms.cancel(context, current.id)
+                        ScheduleAlarms.schedule(context, schedule)
                         items = repository.schedules(friendId)
+                    } catch (failure: Exception) {
+                        error = failure.message ?: "保存日程失败"
                     }
                 },
             ) { Text(if (editing == null) "添加" else "保存") }
-            if (editing != null) TextButton(onClick = { reset() }) { Text("取消") }
+            if (editing != null) TextButton(onClick = { reset(); error = "" }) { Text("取消") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(date, { date = it }, Modifier.weight(1f), label = { Text("YYYY-MM-DD") })
             OutlinedTextField(time, { time = it }, Modifier.weight(1f), label = { Text("HH:MM") })
         }
+        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
         LazyColumn(Modifier.weight(1f).padding(top = 8.dp)) {
             items(items, key = { it.id }) { schedule ->
                 Card(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
@@ -1435,33 +1495,26 @@ private fun SchedulePanel(repository: YumeRepository, friendId: String) {
                             Text("${schedule.dateLocal} ${schedule.timeLocal}", style = MaterialTheme.typography.bodySmall)
                         }
                         TextButton(onClick = {
+                            error = ""
                             editing = schedule
                             title = schedule.title
                             date = schedule.dateLocal
                             time = schedule.timeLocal
+                            editor.requestFocus()
                         }) { Text("改") }
                         if (schedule.state != "settled") {
-                            TextButton(onClick = {
-                                scope.launch {
-                                    ScheduleAlarms.cancel(context, schedule.id)
-                                    repository.settleSchedule(schedule, "done")
-                                    items = repository.schedules(friendId)
-                                }
-                            }) { Text("完成") }
-                            TextButton(onClick = {
-                                scope.launch {
-                                    ScheduleAlarms.cancel(context, schedule.id)
-                                    repository.settleSchedule(schedule, "放弃")
-                                    items = repository.schedules(friendId)
-                                }
-                            }) { Text("放弃") }
+                            TextButton(onClick = { settle(schedule, "done") }) { Text("完成") }
+                            TextButton(onClick = { settle(schedule, "dropped") }) { Text("放弃") }
                         }
                         TextButton(onClick = {
-                            scope.launch {
-                                ScheduleAlarms.cancel(context, schedule.id)
+                            error = ""
+                            try {
                                 repository.deleteSchedule(schedule)
                                 if (editing?.id == schedule.id) reset()
+                                ScheduleAlarms.cancel(context, schedule.id)
                                 items = repository.schedules(friendId)
+                            } catch (failure: Exception) {
+                                error = failure.message ?: "删除日程失败"
                             }
                         }) { Text("删") }
                     }
@@ -1478,27 +1531,40 @@ private fun KnowledgePanel(repository: YumeRepository, friendId: String) {
     var documents by remember { mutableStateOf(repository.documents(friendId)) }
     var query by remember { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<DocumentHit>>(emptyList()) }
-    var importError by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val name = uri.lastPathSegment ?: "文档"
-            val (kind, text) = withContext(Dispatchers.IO) {
-                DocumentText.read(context, uri, name)
-            }
-            if (text.isNotBlank()) {
-                repository.importDocument(friendId, name, kind, text)
-                documents = repository.documents(friendId)
-                importError = ""
-            } else {
-                importError = "无法从文件中提取文本"
+            error = ""
+            try {
+                val name = uri.lastPathSegment ?: "文档"
+                val (kind, text) = withContext(Dispatchers.IO) {
+                    DocumentText.read(context, uri, name)
+                }
+                if (text.isNotBlank()) {
+                    repository.importDocument(friendId, name, kind, text)
+                    documents = repository.documents(friendId)
+                } else {
+                    error = "无法从文件中提取文本"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: "导入文档失败"
             }
         }
     }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it }, Modifier.weight(1f), label = { Text("搜索知识") })
-            TextButton(onClick = { hits = repository.searchDocuments(friendId, query) }) { Text("搜索") }
+            TextButton(onClick = {
+                error = ""
+                try {
+                    hits = repository.searchDocuments(friendId, query)
+                } catch (failure: Exception) {
+                    error = failure.message ?: "搜索知识失败"
+                }
+            }) { Text("搜索") }
         }
         TextButton(onClick = {
             picker.launch(
@@ -1509,18 +1575,30 @@ private fun KnowledgePanel(repository: YumeRepository, friendId: String) {
                 ),
             )
         }) { Text("导入文档") }
-        if (importError.isNotBlank()) Text(importError, style = MaterialTheme.typography.bodySmall)
-        if (hits.isNotEmpty()) {
-            Text("搜索结果", style = MaterialTheme.typography.titleSmall)
-            hits.forEach { Text(it.text.take(180), style = MaterialTheme.typography.bodySmall) }
-            HorizontalDivider()
-        }
+        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
         LazyColumn(Modifier.weight(1f)) {
+            if (hits.isNotEmpty()) {
+                item { Text("搜索结果", style = MaterialTheme.typography.titleSmall) }
+                items(hits) { Text(it.text.take(180), style = MaterialTheme.typography.bodySmall) }
+                item { HorizontalDivider() }
+            }
             items(documents, key = { it.id }) { document ->
                 Card(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                    Column(Modifier.padding(10.dp)) {
-                        Text(document.name)
-                        Text("${document.kind} · ${document.chars} 字", style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(document.name)
+                            Text("${document.kind} · ${document.chars} 字", style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton(onClick = {
+                            error = ""
+                            try {
+                                repository.deleteDocument(document.id)
+                                hits = hits.filterNot { it.documentId == document.id }
+                                documents = repository.documents(friendId)
+                            } catch (failure: Exception) {
+                                error = failure.message ?: "删除文档失败"
+                            }
+                        }) { Text("删除") }
                     }
                 }
             }
@@ -1552,7 +1630,9 @@ private fun ScheduleTab(repository: YumeRepository, friends: List<Friend>) {
                 }
             }
         }
-        if (friendId.isNotBlank()) SchedulePanel(repository, friendId) else Text("先创建一个朋友")
+        if (friendId.isNotBlank()) {
+            key(friendId) { SchedulePanel(repository, friendId) }
+        } else Text("先创建一个朋友")
     }
 }
 

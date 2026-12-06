@@ -20,10 +20,20 @@
     rows["expression-samples"] = [{ id: "sample", text: "测试表达样本", kind: "voice" }];
     const writes = [];
     let rejectDelete = false;
+    let rejectSearch = false;
     window.fetch = async (url, options = {}) => {
       const path = new URL(url, location.href).pathname;
       const entity = Object.keys(rows).find(key => path.includes(`/${key}`));
       const method = options.method || "GET";
+      if (path.endsWith("/documents/search") && method === "POST") {
+        if (rejectSearch) {
+          rejectSearch = false;
+          return new Response("测试检索失败", { status: 500 });
+        }
+        return Response.json({
+          items: rows.documents.map(row => ({ document_id: row.id, seq: 0, text: "待删除的正文片段" })),
+        });
+      }
       if (method === "DELETE" && rejectDelete) {
         rejectDelete = false;
         return new Response("测试删除失败", { status: 500 });
@@ -95,6 +105,14 @@
         useApp.setState({ panel });
         const item = await waitFor(() => [...document.querySelectorAll("div,span")].find(el => el.textContent === text));
         const row = item.closest(panel === "knowledge" ? ".border" : ".items-start");
+        if (panel === "knowledge") {
+          const search = buttons(document, "检索")[0];
+          rejectSearch = true;
+          search.click();
+          await waitFor(() => document.querySelector('[role="alert"]')?.textContent.includes("测试检索失败"));
+          search.click();
+          await waitFor(() => document.body.textContent.includes("待删除的正文片段"));
+        }
         rejectDelete = true;
         buttons(row, "删除")[0].click();
         const alert = await waitFor(() => document.querySelector('[role="alert"]'));
@@ -102,6 +120,9 @@
         check(alert.textContent.includes("测试删除失败") && visible(alert), `${panel}删除错误无可见反馈`);
         buttons(row, "删除")[0].click();
         await waitFor(() => !document.body.textContent.includes(text));
+        if (panel === "knowledge") {
+          check(!document.body.textContent.includes("待删除的正文片段"), "删除文档后仍显示旧检索结果");
+        }
       }
       document.title = "PASS 面板操作回归";
     } catch (error) {

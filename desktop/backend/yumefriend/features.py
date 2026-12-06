@@ -360,6 +360,8 @@ async def update_schedule(
     client = core(request)
     before = await read_one(client, "schedule", "schedules", schedule_id)
     patch = draft.model_dump(exclude_unset=True, exclude_none=True)
+    if "time_local" in draft.model_fields_set:
+        patch["time_local"] = draft.time_local
     if not patch:
         return before
     result = await client.write(
