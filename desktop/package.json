@@ -1,7 +1,7 @@
 {
   "name": "yumefriend-desktop",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "yumeFriend 桌面应用",
   "author": "YumeshioAmami",
   "type": "module",
