@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="UTF-8" />
+  <title>面板操作回归</title>
+  <style>.drawer { height: 100vh; }</style>
+  <div id="root" class="app-shell"></div>
+  <script type="module">
+    // 启动 Vite 后打开 /tests/panel-actions.html；所有接口为测试数据，不修改用户记录。
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import { FeatureDrawer } from "/src/FeatureDrawer.tsx";
+    import { useApp } from "/src/store.ts";
+    import "/src/styles.css";
+
+    const rows = Object.fromEntries(["memories", "schedules", "thoughts"].map(entity => [entity,
+      Array.from({ length: 30 }, (_, index) => ({ id: `${entity}-${index}`, content: `${entity}内容${index}`,
+        title: `日程${index}`, kind: "fact", layer: "long_term", state: "pending", date_local: "2099-01-01", time_local: "10:00" })),
+    ]));
+    rows.documents = [{ id: "document", name: "测试文档.txt", kind: "txt", chars: 10 }];
+    rows["expression-samples"] = [{ id: "sample", text: "测试表达样本", kind: "voice" }];
+    const writes = [];
+    let rejectDelete = false;
+    window.fetch = async (url, options = {}) => {
+      const path = new URL(url, location.href).pathname;
+      const entity = Object.keys(rows).find(key => path.includes(`/${key}`));
+      const method = options.method || "GET";
+      if (method === "DELETE" && rejectDelete) {
+        rejectDelete = false;
+        return new Response("测试删除失败", { status: 500 });
+      }
+      if (entity && method === "PATCH") {
+        const item = rows[entity].find(row => path.endsWith(`/${row.id}`));
+        Object.assign(item, JSON.parse(options.body));
+        writes.push(item.id);
+        return Response.json(item);
+      }
+      if (entity && method === "DELETE") {
+        rows[entity] = rows[entity].filter(row => !path.endsWith(`/${row.id}`));
+        return new Response(null, { status: 204 });
+      }
+      if (path.endsWith("/style")) return Response.json({ profile_json: "{}" });
+      return Response.json({ items: rows[entity] || [], next_cursor: null });
+    };
+    useApp.setState({
+      friends: [{ id: "f", name: "测试", personality: "", custom_instructions: "", created_at: "" }],
+      selectedId: "f", panel: "memory",
+    });
+    createRoot(document.getElementById("root")).render(React.createElement(FeatureDrawer));
+    const waitFor = async (get) => {
+      const deadline = performance.now() + 5000;
+      while (!get()) {
+        if (performance.now() > deadline) throw new Error("等待面板超时");
+        await new Promise(requestAnimationFrame);
+      }
+      return get();
+    };
+    const check = (condition, message) => { if (!condition) throw new Error(message); };
+    const buttons = (root, name) => [...root.querySelectorAll("button")].filter(el => el.textContent.trim() === name);
+    const visible = el => {
+      const rect = el.getBoundingClientRect();
+      return rect.top >= -1 && rect.bottom <= innerHeight + 1;
+    };
+    try {
+      for (const [panel, entity, placeholder] of [
+        ["memory", "memories", "记一件事……"],
+        ["schedule", "schedules", "日程标题"],
+        ["schedule", "thoughts", "写一张小纸条……"],
+      ]) {
+        useApp.setState({ panel });
+        const editor = await waitFor(() => document.querySelector(`[placeholder="${placeholder}"]`));
+        const root = editor.closest("form").parentElement;
+        await waitFor(() => buttons(root, "编辑").length === 30);
+        const last = buttons(root, "编辑").at(-1);
+        last.scrollIntoView();
+        last.click();
+        await waitFor(() => buttons(root, "保存").length);
+        check(document.activeElement === editor && visible(editor), `${entity}编辑未聚焦或未滚入视野`);
+        editor.closest("form").requestSubmit();
+        await waitFor(() => writes.includes(`${entity}-29`));
+        await waitFor(() => buttons(root, "保存").length === 0);
+        buttons(root, "编辑").at(-1).click();
+        await waitFor(() => buttons(root, "保存").length);
+        rejectDelete = true;
+        const del = buttons(root, "删除").at(-1);
+        del.scrollIntoView();
+        del.click();
+        const alert = await waitFor(() => root.querySelector('[role="alert"]'));
+        await waitFor(() => visible(alert));
+        check(alert.textContent.includes("测试删除失败") && visible(alert), `${entity}删除错误无可见反馈`);
+        del.click();
+        await waitFor(() => buttons(root, "编辑").length === 29);
+        check(!editor.value && buttons(root, "保存").length === 0, `${entity}删除后保留旧编辑状态`);
+      }
+      for (const [panel, text] of [["knowledge", "测试文档.txt"], ["persona", "测试表达样本"]]) {
+        useApp.setState({ panel });
+        const item = await waitFor(() => [...document.querySelectorAll("div,span")].find(el => el.textContent === text));
+        const row = item.closest(panel === "knowledge" ? ".border" : ".items-start");
+        rejectDelete = true;
+        buttons(row, "删除")[0].click();
+        const alert = await waitFor(() => document.querySelector('[role="alert"]'));
+        await waitFor(() => visible(alert));
+        check(alert.textContent.includes("测试删除失败") && visible(alert), `${panel}删除错误无可见反馈`);
+        buttons(row, "删除")[0].click();
+        await waitFor(() => !document.body.textContent.includes(text));
+      }
+      document.title = "PASS 面板操作回归";
+    } catch (error) {
+      document.title = `FAIL ${error.message}`;
+      throw error;
+    }
+  </script>
+</html>

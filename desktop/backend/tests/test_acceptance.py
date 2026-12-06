@@ -23,6 +23,76 @@ from yumefriend.main import delete_friend_records, friends, messages, pause_life
 ROOT = Path(__file__).resolve().parents[3]
 
 
+@pytest.mark.parametrize("entity,draft,patch", [
+    ("memories", {"content": "原始记忆", "kind": "fact", "layer": "long_term"}, {"content": "修改后的记忆"}),
+    ("schedules", {"title": "原始日程", "date_local": "2099-01-01"}, {"title": "修改后的日程"}),
+    ("thoughts", {"content": "原始纸条"}, {"content": "修改后的纸条"}),
+])
+def test_panel_edit_and_delete_persist_through_real_api(host, entity, draft, patch):
+    from fastapi import FastAPI
+
+    from yumefriend.features import router
+
+    _, database, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        api = FastAPI()
+        api.state.core = core
+        api.include_router(router)
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(api), base_url="http://test/api/v1/") as client:
+                created = await client.post(f"friends/f/{entity}", json=draft)
+                created.raise_for_status()
+                record_id = created.json()["id"]
+                changed = await client.patch(f"{entity}/{record_id}", json=patch)
+                changed.raise_for_status()
+                listed = (await client.get(f"friends/f/{entity}")).json()["items"]
+                assert all(listed[0][key] == value for key, value in patch.items())
+                deleted = await client.delete(f"{entity}/{record_id}")
+                assert deleted.status_code == 204, deleted.text
+                assert (await client.get(f"friends/f/{entity}")).json()["items"] == []
+                with sqlite3.connect(database) as db:
+                    assert db.execute(f"SELECT deleted_at FROM {entity} WHERE id = ?", (record_id,)).fetchone()[0]
+                    if entity in {"memories", "schedules"}:
+                        table = "memory_events" if entity == "memories" else "schedule_events"
+                        assert {row[0] for row in db.execute(f"SELECT action FROM {table}")} == {"create", "update", "delete"}
+        finally:
+            await core.close()
+    asyncio.run(verify())
+
+
+def test_other_panel_delete_routes_persist(host):
+    from fastapi import FastAPI
+
+    from yumefriend.features import router as features_router
+    from yumefriend.knowledge import router as knowledge_router
+    from yumefriend.media import router as media_router
+
+    _, _, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        api = FastAPI()
+        api.state.core = core
+        for router in [features_router, knowledge_router, media_router]:
+            api.include_router(router)
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(api), base_url="http://test/api/v1/") as client:
+                for module, entity, path, draft in [
+                    ("expression", "expression_samples", "expression-samples", {"friend_id": "f", "text": "表达样本", "kind": "voice"}),
+                    ("document", "documents", "documents", {"friend_id": "f", "name": "test.txt", "kind": "txt", "text": "正文", "status": "ready"}),
+                    ("voice", "voices", "voices", {"name": "测试音色", "provider": "openai", "config_json": "{}"}),
+                ]:
+                    record = (await core.write(module, entity, "create", draft))["record"]
+                    deleted = await client.delete(f"{path}/{record['id']}")
+                    assert deleted.status_code == 204, deleted.text
+                    assert (await core.read(module, entity, {"id": record["id"]}))["items"] == []
+        finally:
+            await core.close()
+    asyncio.run(verify())
+
+
 def test_friend_list_previews_latest_message_instead_of_personality(host):
     _, _, base = host
 

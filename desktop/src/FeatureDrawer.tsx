@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   assetUrl,
   createMemory,
@@ -90,6 +90,8 @@ function Drawer({
 }
 
 function MemoryPanel({ friendId }: { friendId: string }) {
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
   const [items, setItems] = useState<Memory[]>([]);
   const [content, setContent] = useState("");
   const [kind, setKind] = useState("note");
@@ -97,6 +99,10 @@ function MemoryPanel({ friendId }: { friendId: string }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   const load = async () => {
     try {
@@ -114,6 +120,7 @@ function MemoryPanel({ friendId }: { friendId: string }) {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!content.trim()) return;
+    setError("");
     try {
       if (editingId) {
         await updateMemory(editingId, { content, kind, layer });
@@ -132,6 +139,7 @@ function MemoryPanel({ friendId }: { friendId: string }) {
     <div className="space-y-4">
       <form className="space-y-2" onSubmit={submit}>
         <textarea
+          ref={editorRef}
           className="h-20 w-full resize-none rounded border border-stone-300 px-2 py-1.5 text-sm"
           placeholder="记一件事……"
           value={content}
@@ -182,7 +190,7 @@ function MemoryPanel({ friendId }: { friendId: string }) {
           回忆
         </button>
       </div>
-      {error && <div className="text-xs text-red-600">{error}</div>}
+      {error && <div ref={errorRef} role="alert" className="text-xs text-red-600">{error}</div>}
       <div className="space-y-2">
         {items.map((item) => (
           <div key={item.id} className="rounded border border-stone-200 p-2">
@@ -198,6 +206,9 @@ function MemoryPanel({ friendId }: { friendId: string }) {
                   setContent(item.content);
                   setKind(item.kind);
                   setLayer(item.layer);
+                  setError("");
+                  editorRef.current?.focus();
+                  editorRef.current?.scrollIntoView({ block: "center" });
                 }}
               >
                 编辑
@@ -205,8 +216,17 @@ function MemoryPanel({ friendId }: { friendId: string }) {
               <button
                 className="text-red-500"
                 onClick={async () => {
-                  await deleteMemory(item.id);
-                  await load();
+                  setError("");
+                  try {
+                    await deleteMemory(item.id);
+                    if (editingId === item.id) {
+                      setEditingId(null);
+                      setContent("");
+                    }
+                    await load();
+                  } catch (reason) {
+                    setError(String(reason));
+                  }
                 }}
               >
                 删除
@@ -220,12 +240,18 @@ function MemoryPanel({ friendId }: { friendId: string }) {
 }
 
 function SchedulePanel({ friendId }: { friendId: string }) {
+  const editorRef = useRef<HTMLInputElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
   const [items, setItems] = useState<Schedule[]>([]);
   const [title, setTitle] = useState("");
   const [date, setDate] = useState("");
   const [time, setTime] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   const load = async () => {
     try {
@@ -247,6 +273,7 @@ function SchedulePanel({ friendId }: { friendId: string }) {
         onSubmit={async (event) => {
           event.preventDefault();
           if (!title.trim() || !date) return;
+          setError("");
           const data = {
             title: title.trim(),
             date_local: date,
@@ -269,6 +296,7 @@ function SchedulePanel({ friendId }: { friendId: string }) {
         }}
       >
         <input
+          ref={editorRef}
           className="w-full rounded border border-stone-300 px-2 py-1.5 text-sm"
           placeholder="日程标题"
           value={title}
@@ -292,7 +320,7 @@ function SchedulePanel({ friendId }: { friendId: string }) {
           </button>
         </div>
       </form>
-      {error && <div className="text-xs text-red-600">{error}</div>}
+      {error && <div ref={errorRef} role="alert" className="text-xs text-red-600">{error}</div>}
       <div className="space-y-2">
         {items.map((item) => (
           <div key={item.id} className="rounded border border-stone-200 p-2">
@@ -308,6 +336,9 @@ function SchedulePanel({ friendId }: { friendId: string }) {
                   setTitle(item.title);
                   setDate(item.date_local);
                   setTime(item.time_local ?? "");
+                  setError("");
+                  editorRef.current?.focus();
+                  editorRef.current?.scrollIntoView({ block: "center" });
                 }}
               >
                 编辑
@@ -317,8 +348,13 @@ function SchedulePanel({ friendId }: { friendId: string }) {
                   <button
                     className="text-stone-500"
                     onClick={async () => {
-                      await settleSchedule(item.id, "done");
-                      await load();
+                      setError("");
+                      try {
+                        await settleSchedule(item.id, "done");
+                        await load();
+                      } catch (reason) {
+                        setError(String(reason));
+                      }
                     }}
                   >
                     完成
@@ -326,8 +362,13 @@ function SchedulePanel({ friendId }: { friendId: string }) {
                   <button
                     className="text-stone-500"
                     onClick={async () => {
-                      await settleSchedule(item.id, "dropped");
-                      await load();
+                      setError("");
+                      try {
+                        await settleSchedule(item.id, "dropped");
+                        await load();
+                      } catch (reason) {
+                        setError(String(reason));
+                      }
                     }}
                   >
                     放弃
@@ -337,8 +378,19 @@ function SchedulePanel({ friendId }: { friendId: string }) {
               <button
                 className="text-red-500"
                 onClick={async () => {
-                  await deleteSchedule(item.id);
-                  await load();
+                  setError("");
+                  try {
+                    await deleteSchedule(item.id);
+                    if (editingId === item.id) {
+                      setEditingId(null);
+                      setTitle("");
+                      setDate("");
+                      setTime("");
+                    }
+                    await load();
+                  } catch (reason) {
+                    setError(String(reason));
+                  }
                 }}
               >
                 删除
@@ -352,13 +404,24 @@ function SchedulePanel({ friendId }: { friendId: string }) {
 }
 
 function ThoughtPanel({ friendId }: { friendId: string }) {
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
   const [items, setItems] = useState<Thought[]>([]);
   const [content, setContent] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   const load = async () => {
-    const result = await listThoughts(friendId);
-    setItems(result.items);
+    try {
+      const result = await listThoughts(friendId);
+      setItems(result.items);
+    } catch (reason) {
+      setError(String(reason));
+    }
   };
 
   useEffect(() => {
@@ -372,17 +435,23 @@ function ThoughtPanel({ friendId }: { friendId: string }) {
         onSubmit={async (event) => {
           event.preventDefault();
           if (!content.trim()) return;
-          if (editingId) {
-            await updateThought(editingId, { content });
-          } else {
-            await createThought(friendId, { content });
+          setError("");
+          try {
+            if (editingId) {
+              await updateThought(editingId, { content });
+            } else {
+              await createThought(friendId, { content });
+            }
+            setContent("");
+            setEditingId(null);
+            await load();
+          } catch (reason) {
+            setError(String(reason));
           }
-          setContent("");
-          setEditingId(null);
-          await load();
         }}
       >
         <textarea
+          ref={editorRef}
           className="h-20 w-full resize-none rounded border border-stone-300 px-2 py-1.5 text-sm"
           placeholder="写一张小纸条……"
           value={content}
@@ -392,6 +461,7 @@ function ThoughtPanel({ friendId }: { friendId: string }) {
           {editingId ? "保存" : "添加"}
         </button>
       </form>
+      {error && <div ref={errorRef} role="alert" className="text-xs text-red-600">{error}</div>}
       <div className="space-y-2">
         {items.map((item) => (
           <div key={item.id} className="rounded border border-stone-200 p-2">
@@ -403,6 +473,9 @@ function ThoughtPanel({ friendId }: { friendId: string }) {
                 onClick={() => {
                   setEditingId(item.id);
                   setContent(item.content);
+                  setError("");
+                  editorRef.current?.focus();
+                  editorRef.current?.scrollIntoView({ block: "center" });
                 }}
               >
                 编辑
@@ -411,8 +484,13 @@ function ThoughtPanel({ friendId }: { friendId: string }) {
                 <button
                   className="text-stone-500"
                   onClick={async () => {
-                    await doneThought(item.id);
-                    await load();
+                    setError("");
+                    try {
+                      await doneThought(item.id);
+                      await load();
+                    } catch (reason) {
+                      setError(String(reason));
+                    }
                   }}
                 >
                   处理
@@ -421,8 +499,17 @@ function ThoughtPanel({ friendId }: { friendId: string }) {
               <button
                 className="text-red-500"
                 onClick={async () => {
-                  await deleteThought(item.id);
-                  await load();
+                  setError("");
+                  try {
+                    await deleteThought(item.id);
+                    if (editingId === item.id) {
+                      setEditingId(null);
+                      setContent("");
+                    }
+                    await load();
+                  } catch (reason) {
+                    setError(String(reason));
+                  }
                 }}
               >
                 删除
@@ -436,10 +523,15 @@ function ThoughtPanel({ friendId }: { friendId: string }) {
 }
 
 function StylePanel({ friendId }: { friendId: string }) {
+  const errorRef = useRef<HTMLDivElement>(null);
   const [profile, setProfile] = useState("");
   const [samples, setSamples] = useState<ExpressionSample[]>([]);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   const load = async () => {
     try {
@@ -522,8 +614,13 @@ function StylePanel({ friendId }: { friendId: string }) {
               <button
                 className="text-xs text-red-500"
                 onClick={async () => {
-                  await deleteSample(sample.id);
-                  await load();
+                  setError("");
+                  try {
+                    await deleteSample(sample.id);
+                    await load();
+                  } catch (reason) {
+                    setError(String(reason));
+                  }
                 }}
               >
                 删除
@@ -532,16 +629,21 @@ function StylePanel({ friendId }: { friendId: string }) {
           ))}
         </div>
       </div>
-      {error && <div className="text-xs text-red-600">{error}</div>}
+      {error && <div ref={errorRef} role="alert" className="text-xs text-red-600">{error}</div>}
     </div>
   );
 }
 
 function KnowledgePanel({ friendId }: { friendId: string }) {
+  const errorRef = useRef<HTMLDivElement>(null);
   const [documents, setDocuments] = useState<Document[]>([]);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   const load = async () => {
     try {
@@ -600,7 +702,7 @@ function KnowledgePanel({ friendId }: { friendId: string }) {
           ))}
         </div>
       )}
-      {error && <div className="text-xs text-red-600">{error}</div>}
+      {error && <div ref={errorRef} role="alert" className="text-xs text-red-600">{error}</div>}
       <div className="space-y-2">
         {documents.map((document) => (
           <div key={document.id} className="flex items-center gap-2 rounded border border-stone-200 p-2">
@@ -613,8 +715,13 @@ function KnowledgePanel({ friendId }: { friendId: string }) {
             <button
               className="text-xs text-red-500"
               onClick={async () => {
-                await deleteDocument(document.id);
-                await load();
+                setError("");
+                try {
+                  await deleteDocument(document.id);
+                  await load();
+                } catch (reason) {
+                  setError(String(reason));
+                }
               }}
             >
               删除
