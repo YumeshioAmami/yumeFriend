@@ -10,14 +10,14 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from yumefriend import DATA_DIR, RESOURCES_DIR
 from yumefriend.core import CoreClient
 
 router = APIRouter(prefix="/api/v1")
 
-PUBLIC_DIR = Path(__file__).resolve().parents[2] / "public"
-PRODUCT_ROOT = Path(__file__).resolve().parents[3]
-USER_LIVE2D_DIR = PRODUCT_ROOT / "user_data" / "live2d"
-USER_MODEL_SETTINGS_DIR = PRODUCT_ROOT / "user_data" / "live2d" / "model_settings"
+PUBLIC_DIR = RESOURCES_DIR / "public"
+USER_LIVE2D_DIR = DATA_DIR / "live2d"
+USER_MODEL_SETTINGS_DIR = USER_LIVE2D_DIR / "model_settings"
 
 PARAM_RANGES: dict[str, tuple[float, float, float]] = {
     "ParamEyeLOpen": (0.0, 1.0, 1.0),

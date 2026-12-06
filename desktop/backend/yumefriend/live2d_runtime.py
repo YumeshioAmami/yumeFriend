@@ -3,17 +3,17 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, StreamingResponse
 
+from yumefriend import DATA_DIR
+
 router = APIRouter(prefix="/api/v1/live2d/runtime")
 
-PRODUCT_ROOT = Path(__file__).resolve().parents[3]
-RUNTIME_DIR = PRODUCT_ROOT / "user_data" / "live2d" / "runtime"
+RUNTIME_DIR = DATA_DIR / "live2d" / "runtime"
 RUNTIME_FILE = RUNTIME_DIR / "live2dcubismcore.min.js"
 CORE_URL = "https://cubism.live2d.com/sdk-web/core/05/live2dcubismcore.min.js"
 PROPRIETARY_LICENSE = (

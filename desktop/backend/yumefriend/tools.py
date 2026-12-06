@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from PIL import ImageGrab
 from pydantic import BaseModel
 
+from yumefriend import DATA_DIR
 from yumefriend.assets import save_asset
 from yumefriend.core import CoreClient
 from yumefriend.features import memory_event, schedule_event
@@ -21,8 +22,7 @@ from yumefriend.media import generate_image_asset
 
 router = APIRouter(prefix="/api/v1")
 
-PRODUCT_ROOT = Path(__file__).resolve().parents[3]
-WORKSPACE = PRODUCT_ROOT / "user_data" / "workspace"
+WORKSPACE = DATA_DIR / "workspace"
 
 TOOL_SPECS = {
     "web_search": {

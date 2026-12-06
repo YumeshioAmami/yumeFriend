@@ -40,6 +40,7 @@ import { Live2DSettingsModal } from "./Live2DSettings";
 import { LegalModal } from "./LegalModal";
 import { useApp, type Settings, type Theme } from "./store";
 import { VoiceSettings } from "./VoiceSettings";
+import { APP_VERSION } from "./version";
 
 const LIVE2D_PROPRIETARY_LICENSE =
   "https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html";
@@ -1010,7 +1011,7 @@ function SettingsModal() {
             <section className="rounded-2xl border border-[var(--border)] bg-[var(--panel-2)] p-4">
               <div className="text-sm font-medium text-[var(--text)]">yumeFriend</div>
               <div className="mt-1 text-xs text-[var(--muted)]">
-                版本 {window.yumeFriend?.version ?? "0.1.0"}
+                版本 {window.yumeFriend?.version ?? APP_VERSION}
               </div>
             </section>
             <div className="flex gap-2">

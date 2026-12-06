@@ -4,11 +4,11 @@ import asyncio
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 from openai import AsyncOpenAI
 
+from yumefriend import RESOURCES_DIR
 from yumefriend.assets import asset_data_url
 from yumefriend.context import PromptContext, style_text
 from yumefriend.core import CoreClient
@@ -19,7 +19,7 @@ from yumefriend.visual import labels_for_pack
 BUBBLE_SEPARATOR = "<<<MSG>>>"
 TOOL_OPEN = "<tool>"
 TOOL_CLOSE = "</tool>"
-MODULE_DIR = Path(__file__).resolve().parents[2] / "modules"
+MODULE_DIR = RESOURCES_DIR / "modules"
 
 
 @dataclass

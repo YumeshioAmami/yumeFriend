@@ -11,6 +11,7 @@ const { autoUpdater } = updater;
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(currentDir, "..");
 const repoRoot = path.resolve(appRoot, "..");
+const resourcesDir = app.isPackaged ? process.resourcesPath : appRoot;
 const corePort = Number(process.env.YUMECORE_PORT ?? "47895");
 const apiPort = Number(process.env.YUMEFRIEND_PORT ?? "47891");
 const children: ChildProcess[] = [];
@@ -21,7 +22,7 @@ let zoomFactor = 1;
 let petScale = 1;
 let petSaveTimer: NodeJS.Timeout | null = null;
 
-const userDataDir = path.join(repoRoot, "user_data");
+const userDataDir = path.join(app.isPackaged ? path.dirname(app.getPath("exe")) : repoRoot, "user_data");
 const petStateFile = path.join(userDataDir, "pet_window.json");
 const PET_BASE_WIDTH = 320;
 const PET_BASE_HEIGHT = 660;
@@ -81,16 +82,17 @@ function startServices(): void {
 
   const coreJar =
     process.env.YUMECORE_JAR ??
-    path.join(appRoot, "resources", "yumeCoreHost.jar");
+    path.join(app.isPackaged ? resourcesDir : path.join(appRoot, "resources"), "yumeCoreHost.jar");
+  const java = app.isPackaged ? path.join(resourcesDir, "java", "bin", "java.exe") : "java";
   const core = spawn(
-    "java",
+    java,
     [
       "-jar",
       coreJar,
       "--db",
       path.join(userData, "yumefriend.db"),
       "--modules",
-      path.join(appRoot, "modules"),
+      path.join(resourcesDir, "modules"),
       "--port",
       String(corePort),
       "--device-id",
@@ -102,7 +104,7 @@ function startServices(): void {
       "--assets",
       path.join(userData, "assets"),
     ],
-    { stdio: "inherit" },
+    { stdio: "inherit", windowsHide: true },
   );
   children.push(core);
 
@@ -113,14 +115,19 @@ function startServices(): void {
     process.platform === "win32" ? "Scripts" : "bin",
     process.platform === "win32" ? "python.exe" : "python",
   );
+  const backendDir = path.join(resourcesDir, "backend");
   const python = spawn(
-    fs.existsSync(venvPython) ? venvPython : "python",
-    ["-m", "yumefriend.main"],
+    app.isPackaged ? path.join(backendDir, "yumefriend-backend.exe")
+      : fs.existsSync(venvPython) ? venvPython : "python",
+    app.isPackaged ? [] : ["-m", "yumefriend.main"],
     {
-      cwd: path.join(appRoot, "backend"),
+      cwd: backendDir,
       stdio: "inherit",
+      windowsHide: true,
       env: {
         ...process.env,
+        YUMEFRIEND_DATA_DIR: userData,
+        YUMEFRIEND_RESOURCES_DIR: resourcesDir,
         YUMECORE_URL: `http://127.0.0.1:${corePort}/core/v1`,
         YUMEFRIEND_DEVICE_ID: deviceId,
         YUMEFRIEND_PORT: String(apiPort),

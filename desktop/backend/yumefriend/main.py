@@ -8,7 +8,6 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -19,7 +18,7 @@ from loguru import logger
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
-from yumefriend import __version__
+from yumefriend import DATA_DIR, __version__
 from yumefriend.assets import asset_data_url, cleanup_audio_assets
 from yumefriend.assets import router as assets_router
 from yumefriend.chat import (
@@ -121,7 +120,7 @@ app.include_router(life_router)
 app.include_router(live2d_runtime_router)
 app.include_router(sync_router)
 
-LOG_DIR = Path(__file__).resolve().parents[3] / "user_data" / "logs"
+LOG_DIR = DATA_DIR / "logs"
 LOG_FILE = LOG_DIR / "yumefriend.log"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 logger.add(LOG_FILE, rotation="5 MB", retention=3, encoding="utf-8")

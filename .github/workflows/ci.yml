@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: YumeshioAmami/yumeCore
+          ref: 09d6b51758ddc5433216dcd2ecff001009131899
           path: yumeCore-src
       - uses: actions/setup-java@v4
         with:
@@ -56,6 +57,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: YumeshioAmami/yumeCore
+          ref: 09d6b51758ddc5433216dcd2ecff001009131899
           path: yumeCore-src
       - uses: actions/setup-java@v4
         with:
@@ -75,3 +77,54 @@ jobs:
           timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
           adb shell input keyevent 82
       - run: ./gradlew -PyumeCoreDir=../yumeCore-src connectedDebugAndroidTest --no-daemon
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: ./gradlew -PyumeCoreDir=../yumeCore-src assembleRelease --no-daemon
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+
+  windows-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    env:
+      YUMECORE_REPO: ${{ github.workspace }}/yumeCore-src
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: YumeshioAmami/yumeCore
+          ref: 09d6b51758ddc5433216dcd2ecff001009131899
+          path: yumeCore-src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --dev
+        working-directory: desktop/backend
+      - run: npm ci
+      - run: npm run package:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-release
+          if-no-files-found: error
+          path: |
+            desktop/build/yumeFriend-*-windows-x64.exe
+            desktop/build/yumeFriend-*-windows-x64.exe.blockmap
+            desktop/build/latest.yml

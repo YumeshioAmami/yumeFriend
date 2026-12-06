@@ -10,10 +10,11 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
+from yumefriend import DATA_DIR
+
 router = APIRouter(prefix="/api/v1")
 
-PRODUCT_ROOT = Path(__file__).resolve().parents[3]
-ASSET_ROOT = PRODUCT_ROOT / "user_data" / "assets"
+ASSET_ROOT = DATA_DIR / "assets"
 INDEX_FILE = ASSET_ROOT / "index.json"
 
 

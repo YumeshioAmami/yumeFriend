@@ -1,7 +1,9 @@
 {
   "name": "yumefriend-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "description": "yumeFriend 桌面应用",
+  "author": "YumeshioAmami",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -10,12 +12,14 @@
     "prepare:core": "node scripts/prepare-core.mjs",
     "build": "npm run build:web && npm run build:electron",
     "build:all": "npm run prepare:core && npm run build",
+    "package:win": "npm run build:all && node scripts/package-win.mjs && electron-builder --win nsis --x64 --publish never",
     "build:web": "tsc -p tsconfig.json && vite build",
     "build:electron": "tsc -p tsconfig.electron.json && node scripts/copy-preload.mjs",
     "lint": "oxlint src electron",
     "test": "vitest run"
   },
   "dependencies": {
+    "electron-updater": "^6.6.2",
     "pixi-live2d-display": "^0.4.0",
     "pixi.js": "^6.5.10",
     "react": "^19.2.8",
@@ -29,11 +33,28 @@
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.3.0",
     "electron": "^45.4.1",
-    "electron-updater": "^6.6.2",
+    "electron-builder": "26.18.0",
     "oxlint": "^1.94.0",
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.2",
     "vite": "^8.3.8",
     "vitest": "^5.1.1"
+  },
+  "build": {
+    "appId": "com.yumefriend.app",
+    "productName": "yumeFriend",
+    "directories": { "output": "build" },
+    "files": ["dist/**", "!dist/**/live2dcubismcore.min.js", "dist-electron/**"],
+    "extraResources": [
+      { "from": "build/yumefriend-backend", "to": "backend" },
+      { "from": "build/java", "to": "java" },
+      { "from": "resources/yumeCoreHost.jar", "to": "yumeCoreHost.jar" },
+      { "from": "modules", "to": "modules" },
+      { "from": "../LICENSE", "to": "LICENSE" },
+      { "from": "public", "to": "public", "filter": ["**/*", "!**/live2dcubismcore.min.js"] }
+    ],
+    "win": { "target": "nsis", "artifactName": "yumeFriend-${version}-windows-${arch}.${ext}" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "runAfterFinish": false },
+    "publish": { "provider": "generic", "url": "https://github.com/YumeshioAmami/yumeFriend/releases/latest/download/" }
   }
 }
