@@ -370,7 +370,7 @@ def version() -> dict[str, str | int]:
     return {
         "app": __version__,
         "python": __version__,
-        "yumeCore": "0.1.0",
+        "yumeCore": "0.2.0",
         "protocol": 1,
     }
 

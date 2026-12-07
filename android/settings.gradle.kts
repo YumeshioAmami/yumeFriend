@@ -8,6 +8,10 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
+        exclusiveContent {
+            forRepository { maven { url = uri("build/yumeCore-maven") } }
+            filter { includeGroup("com.yume") }
+        }
         google()
         mavenCentral()
     }
@@ -15,4 +19,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "yumeFriend"
 include(":app")
-includeBuild(providers.gradleProperty("yumeCoreDir").orElse("../../yumeCore").get())

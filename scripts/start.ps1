@@ -6,7 +6,6 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $desktop = Join-Path $root "desktop"
 $backend = Join-Path $desktop "backend"
-$coreJar = Join-Path $desktop "resources\yumeCoreHost.jar"
 
 function Require-Command($name) {
     if (-not (Get-Command $name -ErrorAction SilentlyContinue)) {
@@ -52,16 +51,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $backend ".venv"))) {
     try { & $uv sync --dev } finally { Pop-Location }
 }
 
-if ($Rebuild -or -not (Test-Path -LiteralPath $coreJar)) {
-    Write-Host "Building yumeCore host..."
-    Push-Location $desktop
-    try { npm run prepare:core } finally { Pop-Location }
-}
-
-Write-Host "Building frontend..."
+Write-Host "Preparing yumeCore host and building frontend..."
 Push-Location $desktop
 try {
+    $coreArgs = if ($Rebuild) { @('--force') } else { @() }
+    node scripts/prepare-core.mjs @coreArgs
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
     npm run build
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
 } finally {
     Pop-Location
 }

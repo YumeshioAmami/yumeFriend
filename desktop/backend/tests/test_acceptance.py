@@ -325,9 +325,9 @@ def test_chat_quiet_period_is_30_minutes_and_preserves_manual_pause(host):
 @pytest.fixture
 def host(tmp_path):
     jar = Path(os.getenv(
-        "YUMECORE_HOST_JAR", str(ROOT.parent / "yumeCore/build/libs/yumeCoreHost.jar"),
+        "YUMECORE_HOST_JAR", str(ROOT / "desktop/resources/yumeCoreHost.jar"),
     ))
-    assert jar.is_file(), "先在 yumeCore 执行 hostJar，或设置 YUMECORE_HOST_JAR"
+    assert jar.is_file(), "先在 desktop 执行 npm run prepare:core，或设置 YUMECORE_HOST_JAR"
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
