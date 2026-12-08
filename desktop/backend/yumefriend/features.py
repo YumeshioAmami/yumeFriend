@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from yumefriend.core import CoreClient
+from yumefriend.study_summary import linked_summary_memories
 
 router = APIRouter(prefix="/api/v1")
 
@@ -235,34 +236,27 @@ async def recall_memory(
     friend_id: str,
     draft: RecallRequest,
 ) -> dict[str, Any]:
-    client = core(request)
-    result = await client.read_all(
-        "memory",
-        "memories",
-        filter={"friend_id": friend_id},
-        limit=500,
-    )
-    query = draft.query.casefold()
-    items = [
-        item
-        for item in result.get("items", [])
-        if query in item.get("content", "").casefold()
-        or query in (item.get("context") or "").casefold()
-    ]
-    items.sort(
-        key=lambda item: (float(item.get("importance", 0)), item.get("updated_at", "")),
-        reverse=True,
-    )
-    items = items[: max(1, draft.limit)]
-    for item in items:
-        item["last_recalled_at"] = now_utc()
-        await client.write(
-            "memory",
-            "memories",
-            "update",
-            {"id": item["id"], "last_recalled_at": item["last_recalled_at"]},
-        )
+    items = await recall_memories(core(request), friend_id, draft.query, draft.limit)
     return {"items": items, "next_cursor": None}
+
+
+async def recall_memories(
+    client: CoreClient, friend_id: str, query: str, limit: int,
+) -> list[dict[str, Any]]:
+    result = await client.read_all("memory", "memories", filter={"friend_id": friend_id})
+    memory_items = result["items"] + await linked_summary_memories(client, friend_id)
+    query = query.casefold()
+    items = [item for item in memory_items if query in item.get("content", "").casefold()
+             or query in (item.get("context") or "").casefold()]
+    items.sort(key=lambda item: (float(item.get("importance", 0)), item.get("updated_at", "")), reverse=True)
+    items = items[:max(1, limit)]
+    for item in items:
+        if item.get("source") == "yumeStudy":
+            continue
+        item["last_recalled_at"] = now_utc()
+        await client.write("memory", "memories", "update",
+                           {"id": item["id"], "last_recalled_at": item["last_recalled_at"]})
+    return items
 
 
 @router.get("/memories/{memory_id}/events")

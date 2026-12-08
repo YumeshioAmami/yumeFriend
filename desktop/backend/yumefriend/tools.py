@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from yumefriend import DATA_DIR
 from yumefriend.assets import save_asset
 from yumefriend.core import CoreClient
-from yumefriend.features import memory_event, schedule_event
+from yumefriend.features import memory_event, recall_memories, schedule_event
 from yumefriend.media import generate_image_asset
 
 router = APIRouter(prefix="/api/v1")
@@ -552,34 +552,9 @@ async def execute_tool(
         await memory_event(core, friend_id, record["id"], "create", after=record, actor="agent")
         return record, []
     if name == "recall_memory":
-        query = str(arguments.get("query") or "").casefold()
-        limit = max(1, int(arguments.get("limit") or 10))
-        result = await core.read_all(
-            "memory",
-            "memories",
-            filter={"friend_id": friend_id},
-            limit=500,
-        )
-        items = [
-            item
-            for item in result.get("items", [])
-            if query in item.get("content", "").casefold()
-            or query in (item.get("context") or "").casefold()
-        ]
-        items.sort(
-            key=lambda item: (float(item.get("importance", 0)), item.get("updated_at", "")),
-            reverse=True,
-        )
-        items = items[:limit]
-        for item in items:
-            item["last_recalled_at"] = datetime.now().astimezone().isoformat()
-            await core.write(
-                "memory",
-                "memories",
-                "update",
-                {"id": item["id"], "last_recalled_at": item["last_recalled_at"]},
-            )
-        return {"items": items}, []
+        query = str(arguments.get("query") or "")
+        limit = int(arguments.get("limit") or 10)
+        return {"items": await recall_memories(core, friend_id, query, limit)}, []
     if name in {"update_memory", "delete_memory"}:
         memory_id = str(arguments.get("memory_id") or "")
         before_result = await core.read(

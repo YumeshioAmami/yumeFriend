@@ -692,6 +692,35 @@ export type SyncGrant = {
   revoked_at?: string | null;
 };
 
+export type StudySummaries = {
+  incoming: Array<{ id: string; remote_friend_id: string; friend_id: string | null; content: string }>;
+  outgoing: Array<{ id: string; friend_id: string; content: string }>;
+};
+
+export function getStudySummaries(peerId: string): Promise<StudySummaries> {
+  return request(`/sync/peers/${peerId}/summaries`);
+}
+
+export function setStudySummaryGrant(peerId: string, friendId: string, enabled: boolean): Promise<void> {
+  return request(`/sync/peers/${peerId}/summary-grants/${friendId}`, {
+    method: enabled ? "PUT" : "DELETE",
+  });
+}
+
+export function linkStudySummary(peerId: string, remoteFriendId: string, friendId: string): Promise<void> {
+  return request(`/sync/peers/${peerId}/summary-links/${remoteFriendId}`, {
+    method: "PUT",
+    body: JSON.stringify({ friend_id: friendId }),
+  });
+}
+
+export function syncStudySummaries(peerId: string, host: string, port: number): Promise<void> {
+  return request(`/sync/peers/${peerId}/summaries/run`, {
+    method: "POST",
+    body: host ? JSON.stringify({ host, port }) : undefined,
+  });
+}
+
 export type SyncConflict = {
   module_id: string;
   entity_type: string;

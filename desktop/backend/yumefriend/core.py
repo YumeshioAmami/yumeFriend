@@ -106,10 +106,12 @@ class CoreClient:
         response.raise_for_status()
         return response.json()
 
-    async def grant(self, peer_id: str, module_id: str, permission: str) -> None:
+    async def grant(
+        self, peer_id: str, module_id: str, permission: str, resource_id: str | None = None,
+    ) -> None:
         response = await self.http.post(
             f"{self.base_url}/peers/{peer_id}/grant",
-            json={"module_id": module_id, "resource_id": None, "permission": permission},
+            json={"module_id": module_id, "resource_id": resource_id, "permission": permission},
         )
         response.raise_for_status()
 
@@ -118,10 +120,12 @@ class CoreClient:
         response.raise_for_status()
         return response.json()
 
-    async def revoke_grant(self, peer_id: str, module_id: str) -> None:
+    async def revoke_grant(
+        self, peer_id: str, module_id: str, resource_id: str | None = None,
+    ) -> None:
         response = await self.http.post(
             f"{self.base_url}/peers/{peer_id}/revoke",
-            json={"module_id": module_id, "resource_id": None, "permission": "write"},
+            json={"module_id": module_id, "resource_id": resource_id, "permission": "write"},
         )
         response.raise_for_status()
 

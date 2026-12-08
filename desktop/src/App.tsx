@@ -40,6 +40,7 @@ import { Live2DSettingsModal } from "./Live2DSettings";
 import { LegalModal } from "./LegalModal";
 import { useApp, type Settings, type Theme } from "./store";
 import { VoiceSettings } from "./VoiceSettings";
+import { StudySummarySettings } from "./StudySummarySettings";
 import { APP_VERSION } from "./version";
 
 const LIVE2D_PROPRIETARY_LICENSE =
@@ -356,6 +357,7 @@ function SettingsModal() {
     features,
     saveFeatures,
     setPanel,
+    friends,
   } = useApp();
   const [draft, setDraft] = useState<Settings>(settings);
   const [updateStatus, setUpdateStatus] = useState("");
@@ -830,6 +832,7 @@ function SettingsModal() {
               )}
               {syncPeers.map((peer) => {
                 const online = syncDevices.some((device) => device.id === peer.device_id);
+                const isStudy = peer.product_id === "yumeStudy";
                 return (
                   <div key={peer.id} className="mt-2 flex items-center gap-2">
                     <div className="min-w-0 flex-1">
@@ -838,7 +841,7 @@ function SettingsModal() {
                         {online ? "在线" : "离线"}
                       </div>
                     </div>
-                    <button
+                    {!isStudy && <button
                       type="button"
                       disabled={!online}
                       className="rounded border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted)] disabled:opacity-40"
@@ -856,7 +859,7 @@ function SettingsModal() {
                       }}
                     >
                       同步
-                    </button>
+                    </button>}
                     <button
                       type="button"
                       className="rounded border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted)]"
@@ -866,15 +869,18 @@ function SettingsModal() {
                           return;
                         }
                         setExpandedSyncPeer(peer.id);
-                        setSyncGrants(await getSyncGrants(peer.id));
+                        if (!isStudy) setSyncGrants(await getSyncGrants(peer.id));
                       }}
                     >
-                      模块
+                      {isStudy ? "摘要" : "模块"}
                     </button>
                   </div>
                 );
               })}
-              {expandedSyncPeer && (
+              {expandedSyncPeer && (syncPeers.some((peer) => peer.id === expandedSyncPeer && peer.product_id === "yumeStudy") ? (
+                <StudySummarySettings key={expandedSyncPeer} peerId={expandedSyncPeer} friends={friends}
+                  host={manualSyncHost.trim()} port={Number(manualSyncPort)} />
+              ) : (
                 <div className="mt-3 rounded-xl border border-[var(--border)] p-3">
                   <div className="mb-2 text-xs text-[var(--muted)]">模块授权</div>
                   {SYNC_MODULES.map(([moduleId, label]) => {
@@ -903,7 +909,7 @@ function SettingsModal() {
                     );
                   })}
                 </div>
-              )}
+              ))}
             </section>
             <section className="rounded-2xl border border-[var(--border)] bg-[var(--panel-2)] p-4">
               <h3 className="text-sm font-medium text-[var(--text)]">服务器同步</h3>

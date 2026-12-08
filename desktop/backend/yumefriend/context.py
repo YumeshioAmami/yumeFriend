@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from yumefriend.core import CoreClient
+from yumefriend.study_summary import linked_summary_memories
 
 
 @dataclass
@@ -75,7 +76,7 @@ async def load_prompt_context(
     )
 
     now = datetime.now().astimezone()
-    memory_items = memories.get("items", [])
+    memory_items = memories.get("items", []) + await linked_summary_memories(core, friend_id)
     pinned = [item for item in memory_items if item.get("layer") == "pinned"]
     long_term = sorted(
         [

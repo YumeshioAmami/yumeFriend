@@ -37,6 +37,8 @@ from yumefriend.life_engine import life_step
 from yumefriend.live2d_runtime import router as live2d_runtime_router
 from yumefriend.media import attach_asset, message_with_assets
 from yumefriend.media import router as media_router
+from yumefriend.study_summary import delete_friend_summaries
+from yumefriend.study_summary import router as study_summary_router
 from yumefriend.sync import router as sync_router
 from yumefriend.tools import router as tools_router
 from yumefriend.visual import model_id_for_url
@@ -119,6 +121,7 @@ app.include_router(visual_router)
 app.include_router(life_router)
 app.include_router(live2d_runtime_router)
 app.include_router(sync_router)
+app.include_router(study_summary_router)
 
 LOG_DIR = DATA_DIR / "logs"
 LOG_FILE = LOG_DIR / "yumefriend.log"
@@ -504,6 +507,7 @@ async def patch_friend(
 
 
 async def delete_friend_records(core: CoreClient, friend_id: str) -> None:
+    await delete_friend_summaries(core, friend_id)
     friend_entities = [
         ("friend", "friend_states", "friend_id"),
         ("chat", "messages", "id"),

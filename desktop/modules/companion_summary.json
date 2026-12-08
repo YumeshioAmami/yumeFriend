@@ -1,0 +1,85 @@
+{
+  "module_id": "companion_summary",
+  "version": "1.0.0",
+  "entities": [
+    {
+      "name": "companion_summaries",
+      "key": [
+        "id"
+      ],
+      "sync": true,
+      "assets": false,
+      "columns": {
+        "id": "TEXT",
+        "friend_id": "TEXT",
+        "content": "TEXT",
+        "expires_at": "TEXT",
+        "updated_at": "TEXT",
+        "deleted_at": "TEXT",
+        "origin_product_id": "TEXT",
+        "origin_device_id": "TEXT"
+      }
+    },
+    {
+      "name": "study_summary_links",
+      "key": [
+        "peer_id",
+        "remote_friend_id"
+      ],
+      "sync": false,
+      "assets": false,
+      "columns": {
+        "peer_id": "TEXT",
+        "remote_friend_id": "TEXT",
+        "friend_id": "TEXT",
+        "deleted_at": "TEXT"
+      }
+    },
+    {
+      "name": "study_summary_memories",
+      "key": [
+        "peer_id",
+        "id"
+      ],
+      "sync": false,
+      "assets": false,
+      "columns": {
+        "peer_id": "TEXT",
+        "id": "TEXT",
+        "remote_friend_id": "TEXT",
+        "content": "TEXT",
+        "expires_at": "TEXT",
+        "deleted_at": "TEXT"
+      }
+    }
+  ],
+  "migrations": [
+    {
+      "version": 1,
+      "sql": [
+        "CREATE TABLE companion_summaries (id TEXT PRIMARY KEY, friend_id TEXT NOT NULL, content TEXT NOT NULL, expires_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, origin_product_id TEXT NOT NULL, origin_device_id TEXT NOT NULL)",
+        "CREATE TABLE study_summary_links (peer_id TEXT NOT NULL, remote_friend_id TEXT NOT NULL, friend_id TEXT NOT NULL, PRIMARY KEY (peer_id, remote_friend_id))",
+        "CREATE TABLE study_summary_memories (peer_id TEXT NOT NULL, id TEXT NOT NULL, remote_friend_id TEXT NOT NULL, content TEXT NOT NULL, expires_at TEXT NOT NULL, deleted_at TEXT, PRIMARY KEY (peer_id, id))"
+      ]
+    },
+    {
+      "version": 2,
+      "sql": [
+        "UPDATE grants SET revoked_at = created_at WHERE module_id = 'companion_summary' AND resource_id IS NULL AND revoked_at IS NULL",
+        "CREATE TRIGGER companion_summary_scoped_grant AFTER INSERT ON grants WHEN NEW.module_id = 'companion_summary' AND NEW.resource_id IS NULL BEGIN UPDATE grants SET revoked_at = NEW.created_at WHERE id = NEW.id; END"
+      ]
+    },
+    {
+      "version": 3,
+      "sql": [
+        "ALTER TABLE study_summary_links ADD COLUMN deleted_at TEXT"
+      ]
+    }
+  ],
+  "access": [
+    {
+      "product_id": "yumeStudy",
+      "permission": "read"
+    }
+  ]
+}
