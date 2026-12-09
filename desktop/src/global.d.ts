@@ -12,7 +12,7 @@ declare global {
       setPetScale?: (scale: number) => Promise<number>;
       isPetOpen?: () => Promise<boolean>;
       isMainFocused?: () => Promise<boolean>;
-      checkUpdate?: (url: string) => Promise<{ version: string | null }>;
+      checkUpdate?: (url: string) => Promise<{ version: string; notes: string } | null>;
       downloadUpdate?: () => Promise<void>;
       installUpdate?: () => Promise<void>;
       setZoomFactor?: (scale: number) => Promise<void>;

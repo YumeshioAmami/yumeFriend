@@ -68,6 +68,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -156,6 +157,9 @@ private enum class ChatPanel(val title: String) {
 
 @Composable
 private fun YumeRoot(repository: YumeRepository) {
+    val context = LocalContext.current
+    val update = remember { ApkUpdateState(context) }
+    val scope = rememberCoroutineScope()
     var theme by remember { mutableStateOf(repository.loadTheme()) }
     var features by remember { mutableStateOf(repository.features()) }
     var friends by remember { mutableStateOf(repository.friends()) }
@@ -173,6 +177,9 @@ private fun YumeRoot(repository: YumeRepository) {
     }
     LaunchedEffect(features.schedule) {
         if (tab == "schedule" && !features.schedule) tab = "friends"
+    }
+    LaunchedEffect(repository) {
+        update.check(repository.setting("apk_update_url")?.removeSurrounding("\"").orEmpty(), atStartup = true)
     }
     if (tab == "friends" && chatFriend == null) {
         LaunchedEffect(repository) {
@@ -234,6 +241,9 @@ private fun YumeRoot(repository: YumeRepository) {
                             repository = repository,
                             theme = theme,
                             features = features,
+                            update = update,
+                            onCheckUpdate = { url -> scope.launch { update.check(url) } },
+                            onDownloadUpdate = { scope.launch { update.download() } },
                             onThemeChanged = {
                                 theme = it
                                 repository.saveTheme(it)
@@ -243,6 +253,17 @@ private fun YumeRoot(repository: YumeRepository) {
                     }
                 }
             }
+        }
+        if (update.showPrompt) {
+            AlertDialog(
+                onDismissRequest = { update.showPrompt = false },
+                title = { Text("发现新版本 ${update.info?.versionName.orEmpty()}") },
+                text = { UpdateSummary(update, Modifier.verticalScroll(rememberScrollState())) },
+                confirmButton = { UpdateAction(update, "立即更新") { scope.launch { update.download() } } },
+                dismissButton = {
+                    TextButton(onClick = { update.showPrompt = false }) { Text("稍后再说") }
+                },
+            )
         }
     }
 }
@@ -1682,6 +1703,9 @@ private fun SettingsScreen(
     repository: YumeRepository,
     theme: AppTheme,
     features: FeatureFlags,
+    update: ApkUpdateState,
+    onCheckUpdate: (String) -> Unit,
+    onDownloadUpdate: () -> Unit,
     onThemeChanged: (AppTheme) -> Unit,
     onFeaturesChanged: (FeatureFlags) -> Unit,
 ) {
@@ -1695,10 +1719,7 @@ private fun SettingsScreen(
     var systemVoices by remember { mutableStateOf<List<android.speech.tts.Voice>>(emptyList()) }
     var savedVoices by remember { mutableStateOf(repository.voices()) }
     var updateUrl by remember { mutableStateOf(repository.setting("apk_update_url")?.removeSurrounding("\"").orEmpty()) }
-    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
-    var updateState by remember { mutableStateOf("") }
-    var downloadProgress by remember { mutableStateOf(0) }
-    var downloadedApk by remember { mutableStateOf<java.io.File?>(null) }
+    var addressSaved by remember { mutableStateOf(false) }
     var logs by remember { mutableStateOf(AppLog.read(context)) }
     var live2dReady by remember { mutableStateOf(Live2DRuntime.available(context)) }
     var live2dAccepted by remember { mutableStateOf(false) }
@@ -2075,61 +2096,28 @@ private fun SettingsScreen(
         Text("更新", style = MaterialTheme.typography.titleLarge)
         OutlinedTextField(
             updateUrl,
-            { updateUrl = it },
+            { updateUrl = it; addressSaved = false },
             Modifier.fillMaxWidth(),
             label = { Text("latest.json 地址") },
+            placeholder = { Text(ApkUpdate.DEFAULT_URL) },
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = {
                 repository.putSetting("apk_update_url", JsonPrimitive(updateUrl).toString())
-                updateState = "地址已保存"
+                addressSaved = true
                 AppLog.record(context, "保存更新地址")
             }) { Text("保存地址") }
-            TextButton(enabled = updateUrl.isNotBlank(), onClick = {
-                scope.launch {
-                    try {
-                        val info = ApkUpdate.check(updateUrl.trim())
-                        val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-                        val current = if (Build.VERSION.SDK_INT >= 28) {
-                            packageInfo.longVersionCode
-                        } else {
-                            packageInfo.versionCode.toLong()
-                        }
-                        updateInfo = info
-                        updateState = if (info.versionCode > current) {
-                            "发现 ${info.versionName}：${info.notes}"
-                        } else {
-                            "已是最新版本"
-                        }
-                        AppLog.record(context, "检查更新：${info.versionName}")
-                    } catch (error: Exception) {
-                        updateState = error.message ?: "检查失败"
-                        AppLog.record(context, "检查更新失败：${error.message}")
-                    }
-                }
-            }) { Text("检查更新") }
+            TextButton(
+                enabled = !update.checking && !update.downloading,
+                onClick = { onCheckUpdate(updateUrl) },
+            ) { Text(if (update.checking) "检查中…" else "检查更新") }
         }
-        updateInfo?.let { info ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = {
-                    scope.launch {
-                        try {
-                            downloadedApk = ApkUpdate.download(context, info) { downloadProgress = it }
-                            updateState = "下载完成"
-                            AppLog.record(context, "更新下载完成：${info.versionName}")
-                        } catch (error: Exception) {
-                            updateState = error.message ?: "下载失败"
-                            AppLog.record(context, "更新下载失败：${error.message}")
-                        }
-                    }
-                }) { Text("下载更新") }
-                downloadedApk?.let { file ->
-                    TextButton(onClick = { ApkUpdate.install(context, file) }) { Text("安装") }
-                }
-            }
-            if (downloadProgress in 1..99) Text("下载 $downloadProgress%")
+        if (addressSaved) Text("地址已保存", style = MaterialTheme.typography.bodySmall)
+        update.info?.let { info ->
+            Text("发现新版本 ${info.versionName}")
         }
-        if (updateState.isNotBlank()) Text(updateState, style = MaterialTheme.typography.bodySmall)
+        UpdateSummary(update)
+        UpdateAction(update, "下载更新", onDownloadUpdate)
         HorizontalDivider()
         Text("日志", style = MaterialTheme.typography.titleLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2143,6 +2131,33 @@ private fun SettingsScreen(
             logs.joinToString("\n").ifBlank { "暂无日志" },
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+@Composable
+private fun UpdateSummary(update: ApkUpdateState, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        update.info?.let { Text(it.notes.ifBlank { "暂无更新摘要" }) }
+        if (update.downloading) {
+            val percent = update.progress
+            if (percent == null) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+                Text("$percent%", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (update.message.isNotBlank()) Text(update.message, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun UpdateAction(update: ApkUpdateState, label: String, onDownload: () -> Unit) {
+    if (update.info == null) return
+    if (update.downloadedApk != null) {
+        TextButton(onClick = update::install) { Text("安装") }
+    } else {
+        TextButton(enabled = !update.downloading, onClick = onDownload) { Text(label) }
     }
 }
 

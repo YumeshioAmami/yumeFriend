@@ -42,6 +42,7 @@ import { useApp, type Settings, type Theme } from "./store";
 import { VoiceSettings } from "./VoiceSettings";
 import { StudySummarySettings } from "./StudySummarySettings";
 import { APP_VERSION } from "./version";
+import { DEFAULT_UPDATE_URL, UpdateAction, UpdatePrompt, UpdateSummary, useUpdate } from "./Update";
 
 const LIVE2D_PROPRIETARY_LICENSE =
   "https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html";
@@ -348,7 +349,7 @@ function ThemeMenu() {
   );
 }
 
-function SettingsModal() {
+function SettingsModal({ update }: { update: ReturnType<typeof useUpdate> }) {
   const {
     settingsOpen,
     setSettingsOpen,
@@ -360,7 +361,6 @@ function SettingsModal() {
     friends,
   } = useApp();
   const [draft, setDraft] = useState<Settings>(settings);
-  const [updateStatus, setUpdateStatus] = useState("");
   const [runtime, setRuntime] = useState<Live2DRuntimeStatus | null>(null);
   const [runtimeAgree, setRuntimeAgree] = useState(false);
   const [runtimeProgress, setRuntimeProgress] = useState("");
@@ -368,8 +368,6 @@ function SettingsModal() {
   const [live2dOpen, setLive2dOpen] = useState(false);
   const [legalOpen, setLegalOpen] = useState(false);
   const [modelTest, setModelTest] = useState("");
-  const [updateVersion, setUpdateVersion] = useState("");
-  const [updateDownloaded, setUpdateDownloaded] = useState(false);
   const [syncDevices, setSyncDevices] = useState<SyncDevice[]>([]);
   const [syncPeers, setSyncPeers] = useState<SyncPeer[]>([]);
   const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
@@ -388,22 +386,6 @@ function SettingsModal() {
       void getLive2DRuntimeStatus().then(setRuntime).catch(() => setRuntime(null));
     }
   }, [settingsOpen, settings]);
-
-  useEffect(() => {
-    if (!settingsOpen) return;
-    return window.yumeFriend?.onUpdateStatus?.((status) => {
-      if (status.state === "downloading") {
-        setUpdateStatus(`下载中 ${Math.round(status.percent ?? 0)}%`);
-      }
-      if (status.state === "downloaded") {
-        setUpdateDownloaded(true);
-        setUpdateStatus(`已下载 ${status.version ?? ""}`);
-      }
-      if (status.state === "error") {
-        setUpdateStatus(status.message ?? "更新失败");
-      }
-    });
-  }, [settingsOpen]);
 
   const refreshSync = async () => {
     const [devices, peers, conflicts] = await Promise.all([
@@ -607,6 +589,7 @@ function SettingsModal() {
           <input
             className="mt-1 w-full rounded border border-stone-300 px-3 py-2 text-sm outline-none focus:border-stone-500"
             value={draft.update_url}
+            placeholder={DEFAULT_UPDATE_URL}
             onChange={(event) =>
               setDraft((current) => ({ ...current, update_url: event.target.value }))
             }
@@ -615,51 +598,17 @@ function SettingsModal() {
         <div className="mt-3 flex items-center gap-2">
           <button
             type="button"
-            className="rounded border border-stone-300 px-3 py-1.5 text-xs text-stone-600"
-            onClick={async () => {
-              try {
-                const result = await window.yumeFriend?.checkUpdate?.(draft.update_url);
-                if (!result?.version || result.version === window.yumeFriend?.version) {
-                  setUpdateVersion("");
-                  setUpdateStatus("已是最新");
-                } else {
-                  setUpdateVersion(result.version);
-                  setUpdateDownloaded(false);
-                  setUpdateStatus(`发现 ${result.version}`);
-                }
-              } catch (reason) {
-                setUpdateStatus(String(reason));
-              }
-            }}
+            className="rounded border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text)] disabled:opacity-50"
+            disabled={update.checking || update.percent !== null}
+            onClick={() => void update.check(draft.update_url)}
           >
-            检查更新
+            {update.checking ? "检查中…" : "检查更新"}
           </button>
-          {updateVersion && !updateDownloaded && (
-            <button
-              type="button"
-              className="rounded border border-stone-300 px-3 py-1.5 text-xs text-stone-600"
-              onClick={async () => {
-                setUpdateStatus("下载中…");
-                try {
-                  await window.yumeFriend?.downloadUpdate?.();
-                } catch (reason) {
-                  setUpdateStatus(String(reason));
-                }
-              }}
-            >
-              下载更新
-            </button>
-          )}
-          {updateDownloaded && (
-            <button
-              type="button"
-              className="rounded bg-stone-800 px-3 py-1.5 text-xs text-white"
-              onClick={() => void window.yumeFriend?.installUpdate?.()}
-            >
-              安装并重启
-            </button>
-          )}
-          {updateStatus && <span className="text-xs text-stone-500">{updateStatus}</span>}
+          <UpdateAction update={update} label="下载更新" />
+        </div>
+        <div className="mt-3 space-y-2">
+          {update.info && <p className="text-sm text-[var(--text)]">发现新版本 {update.info.version}</p>}
+          <UpdateSummary update={update} />
         </div>
           </>
         )}
@@ -1785,6 +1734,8 @@ function ImmersiveOverlay() {
 
 export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const update = useUpdate();
+  const checkUpdate = update.check;
   const {
     friends,
     selectedId,
@@ -1805,8 +1756,15 @@ export default function App() {
 
   useEffect(() => {
     void loadFriends();
-    void loadSettings();
-  }, [loadFriends, loadSettings]);
+  }, [loadFriends]);
+
+  useEffect(() => {
+    let active = true;
+    void loadSettings().then(() => {
+      if (active) void checkUpdate(useApp.getState().settings.update_url, true);
+    });
+    return () => { active = false; };
+  }, [loadSettings, checkUpdate]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1906,8 +1864,9 @@ export default function App() {
       </div>
       {error && !createOpen && <div className="px-5 py-2 text-xs text-red-600">{error}</div>}
       <CreateFriendModal />
-      <SettingsModal />
+      <SettingsModal update={update} />
       <ImmersiveOverlay />
+      <UpdatePrompt update={update} />
     </div>
   );
 }

@@ -271,9 +271,12 @@ ipcMain.handle("window:set-zoom", (_event, scale: number) => {
 ipcMain.handle("update:check", async (_event, url: string) => {
   if (!url) throw new Error("未配置更新地址");
   autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.setFeedURL({ provider: "generic", url });
   const result = await autoUpdater.checkForUpdates();
-  return { version: result?.updateInfo.version ?? null };
+  if (!result?.isUpdateAvailable) return null;
+  const { version, releaseNotes } = result.updateInfo;
+  return { version, notes: typeof releaseNotes === "string" ? releaseNotes : "" };
 });
 ipcMain.handle("update:download", async () => {
   await autoUpdater.downloadUpdate();
