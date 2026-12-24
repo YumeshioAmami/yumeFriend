@@ -187,7 +187,8 @@ class AcceptanceTest {
                 }
                 prompt = body.getJSONArray("messages").getJSONObject(0).getString("content")
                 return newFixedLengthResponse(Response.Status.OK, "text/event-stream",
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n")
+                    "data: {\"choices\":[{\"delta\":{\"content\":null}}]}\n\n" +
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n")
             }
         }
         server.start()
@@ -195,8 +196,9 @@ class AcceptanceTest {
             repo.putSetting("llm_base_url", "\"http://127.0.0.1:${server.listeningPort}/v1\"")
             repo.putSetting("llm_api_key", "\"test\"")
             repo.putSetting("llm_model", "\"test\"")
-            repo.setFeature("feature_memory_enabled", false)
-            assertTrue(repo.sendMessageStream(friend, "needle").toList().last() is ChatEvent.End)
+            val completed = repo.sendMessageStream(friend, "needle").toList().last()
+            assertTrue(completed is ChatEvent.End)
+            assertEquals("hello", (completed as ChatEvent.End).message.content)
             assertTrue(prompt.contains("needle knowledge"))
             assertFalse(prompt.contains("irrelevant"))
             repo.setFeature("feature_knowledge_enabled", false)

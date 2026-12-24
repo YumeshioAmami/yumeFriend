@@ -35,7 +35,7 @@ class OpenAiClient {
                     .optJSONArray("choices")
                     ?.optJSONObject(0)
                     ?.optJSONObject("delta")
-                    ?.optString("content")
+                    ?.contentOrEmpty()
                     .orEmpty()
                 if (text.isNotEmpty()) {
                     result.append(text)
@@ -59,9 +59,11 @@ class OpenAiClient {
             .optJSONArray("choices")
             ?.optJSONObject(0)
             ?.optJSONObject("message")
-            ?.optString("content")
+            ?.contentOrEmpty()
             .orEmpty()
     }
+
+    private fun JSONObject.contentOrEmpty(): String = if (isNull("content")) "" else optString("content")
 
     private fun request(
         config: LlmConfig,

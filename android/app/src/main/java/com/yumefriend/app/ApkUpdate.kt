@@ -37,14 +37,14 @@ internal class ApkUpdateState(private val context: Context) {
     var message by mutableStateOf("")
         private set
 
-    suspend fun check(url: String, atStartup: Boolean = false) {
+    suspend fun check(atStartup: Boolean = false) {
         if (checking || downloading) return
         checking = true
         info = null
         downloadedApk = null
         message = ""
         try {
-            val latest = ApkUpdate.check(url.trim().ifBlank { ApkUpdate.DEFAULT_URL })
+            val latest = ApkUpdate.check()
             val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
             val current = if (Build.VERSION.SDK_INT >= 28) {
                 packageInfo.longVersionCode
@@ -96,8 +96,8 @@ internal class ApkUpdateState(private val context: Context) {
 object ApkUpdate {
     const val DEFAULT_URL = "https://yumeshio.cn/uploads/yumefriend/updates/latest.json"
 
-    suspend fun check(url: String): UpdateInfo = withContext(Dispatchers.IO) {
-        val connection = URL(url).openConnection() as HttpURLConnection
+    suspend fun check(): UpdateInfo = withContext(Dispatchers.IO) {
+        val connection = URL(DEFAULT_URL).openConnection() as HttpURLConnection
         connection.setRequestProperty("Cache-Control", "no-cache")
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000

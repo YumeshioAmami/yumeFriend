@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -179,7 +180,7 @@ private fun YumeRoot(repository: YumeRepository) {
         if (tab == "schedule" && !features.schedule) tab = "friends"
     }
     LaunchedEffect(repository) {
-        update.check(repository.setting("apk_update_url")?.removeSurrounding("\"").orEmpty(), atStartup = true)
+        update.check(atStartup = true)
     }
     if (tab == "friends" && chatFriend == null) {
         LaunchedEffect(repository) {
@@ -242,7 +243,7 @@ private fun YumeRoot(repository: YumeRepository) {
                             theme = theme,
                             features = features,
                             update = update,
-                            onCheckUpdate = { url -> scope.launch { update.check(url) } },
+                            onCheckUpdate = { scope.launch { update.check() } },
                             onDownloadUpdate = { scope.launch { update.download() } },
                             onThemeChanged = {
                                 theme = it
@@ -380,6 +381,7 @@ private fun ChatScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var initialPage by remember { mutableStateOf(repository.messagePage(friend.id, null)) }
     var messages by remember { mutableStateOf(initialPage.items) }
     var nextCursor by remember { mutableStateOf(initialPage.nextCursor) }
@@ -478,6 +480,7 @@ private fun ChatScreen(
                             nextCursor = page.nextCursor
                             streamingId = event.message.id
                             streamed = ""
+                            scope.launch { listState.scrollToItem(0) }
                         }
                         is ChatEvent.Delta -> {
                             streamed += event.text
@@ -653,15 +656,12 @@ private fun ChatScreen(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         LazyColumn(
             modifier = Modifier.weight(1f),
+            state = listState,
+            reverseLayout = true,
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            if (nextCursor != null) {
-                item {
-                    TextButton(onClick = { loadEarlier() }) { Text("加载更早") }
-                }
-            }
-            items(messages, key = { it.id }) { message ->
+            items(messages.asReversed(), key = { it.id }) { message ->
                 MessageRow(
                     message,
                     friend.name,
@@ -671,6 +671,11 @@ private fun ChatScreen(
                     onRetry = { retry(message.id) },
                 ) {
                     speak(message.id, message.content)
+                }
+            }
+            if (nextCursor != null) {
+                item {
+                    TextButton(onClick = { loadEarlier() }) { Text("加载更早") }
                 }
             }
         }
@@ -1704,7 +1709,7 @@ private fun SettingsScreen(
     theme: AppTheme,
     features: FeatureFlags,
     update: ApkUpdateState,
-    onCheckUpdate: (String) -> Unit,
+    onCheckUpdate: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onThemeChanged: (AppTheme) -> Unit,
     onFeaturesChanged: (FeatureFlags) -> Unit,
@@ -1718,8 +1723,6 @@ private fun SettingsScreen(
     var ttsReady by remember { mutableStateOf(false) }
     var systemVoices by remember { mutableStateOf<List<android.speech.tts.Voice>>(emptyList()) }
     var savedVoices by remember { mutableStateOf(repository.voices()) }
-    var updateUrl by remember { mutableStateOf(repository.setting("apk_update_url")?.removeSurrounding("\"").orEmpty()) }
-    var addressSaved by remember { mutableStateOf(false) }
     var logs by remember { mutableStateOf(AppLog.read(context)) }
     var live2dReady by remember { mutableStateOf(Live2DRuntime.available(context)) }
     var live2dAccepted by remember { mutableStateOf(false) }
@@ -2094,25 +2097,11 @@ private fun SettingsScreen(
         }
         HorizontalDivider()
         Text("更新", style = MaterialTheme.typography.titleLarge)
-        OutlinedTextField(
-            updateUrl,
-            { updateUrl = it; addressSaved = false },
-            Modifier.fillMaxWidth(),
-            label = { Text("latest.json 地址") },
-            placeholder = { Text(ApkUpdate.DEFAULT_URL) },
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = {
-                repository.putSetting("apk_update_url", JsonPrimitive(updateUrl).toString())
-                addressSaved = true
-                AppLog.record(context, "保存更新地址")
-            }) { Text("保存地址") }
-            TextButton(
-                enabled = !update.checking && !update.downloading,
-                onClick = { onCheckUpdate(updateUrl) },
-            ) { Text(if (update.checking) "检查中…" else "检查更新") }
-        }
-        if (addressSaved) Text("地址已保存", style = MaterialTheme.typography.bodySmall)
+        Text("更新源：yumeBlog", style = MaterialTheme.typography.bodySmall)
+        TextButton(
+            enabled = !update.checking && !update.downloading,
+            onClick = onCheckUpdate,
+        ) { Text(if (update.checking) "检查中…" else "检查更新") }
         update.info?.let { info ->
             Text("发现新版本 ${info.versionName}")
         }
