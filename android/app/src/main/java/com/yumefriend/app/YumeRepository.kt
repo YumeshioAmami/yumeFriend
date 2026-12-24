@@ -34,6 +34,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import org.json.JSONArray
+import org.json.JSONObject
 import java.time.Instant
 import java.util.UUID
 
@@ -99,6 +100,23 @@ data class MemorySearchResult(
     val items: List<Memory>,
     val total: Int,
     val layerCounts: Map<String, Int>,
+)
+
+data class FriendEpisode(
+    val id: String,
+    val friendId: String,
+    val kind: String,
+    val summary: String,
+    val meaning: String?,
+    val unresolved: String?,
+    val confidence: Double,
+    val occurredAt: String,
+)
+
+data class EpisodeNotes(
+    val episodes: String = "",
+    val understanding: String = "",
+    val uncertain: String = "",
 )
 
 data class Schedule(
@@ -319,6 +337,7 @@ class YumeRepository(
             "messages" to "id",
             "memories" to "id",
             "memory_events" to "id",
+            "friend_episodes" to "id",
             "schedules" to "id",
             "schedule_events" to "id",
             "thoughts" to "id",
@@ -344,7 +363,7 @@ class YumeRepository(
             val module = when (entity) {
                 "friend_states" -> "friend"
                 "messages" -> "chat"
-                "memories", "memory_events" -> "memory"
+                "memories", "memory_events", "friend_episodes" -> "memory"
                 "schedules", "schedule_events" -> "schedule"
                 "thoughts" -> "thought"
                 "expression_samples", "style_profiles", "style_events" -> "expression"
@@ -725,6 +744,81 @@ class YumeRepository(
             beforeJson = it.str("before_json").ifBlank { null },
             afterJson = it.str("after_json").ifBlank { null },
             createdAt = it.str("created_at"),
+        )
+    }
+
+    private fun friendEpisodes(friendId: String): List<FriendEpisode> = read(
+        "memory",
+        "friend_episodes",
+        mapOf("friend_id" to text(friendId)),
+        500,
+    ).sortedByDescending { it.str("occurred_at") }.map {
+        FriendEpisode(
+            id = it.str("id"),
+            friendId = it.str("friend_id"),
+            kind = it.str("kind"),
+            summary = it.str("summary"),
+            meaning = it.str("meaning").ifBlank { null },
+            unresolved = it.str("unresolved").ifBlank { null },
+            confidence = it.dbl("confidence"),
+            occurredAt = it.str("occurred_at"),
+        )
+    }
+
+    private fun episodeNotes(friendId: String): EpisodeNotes {
+        val rows = friendEpisodes(friendId).take(20)
+        if (rows.isEmpty()) return EpisodeNotes()
+        fun line(row: FriendEpisode): String = buildString {
+            append("- ")
+            append(row.summary)
+            row.meaning?.let { append("（对你来说：$it）") }
+            row.unresolved?.let { append("（还挂着：$it）") }
+        }
+        val episodes = rows.filter { it.kind == "episode" }.take(4).joinToString("\n") { line(it) }
+        val insights = rows.filter { it.kind == "insight" }
+        val corrections = rows.filter { it.kind == "correction" }.take(3)
+        val sure = insights.filter { it.confidence >= 0.6 }.take(4)
+        val unsure = insights.filter { it.confidence < 0.6 }.take(3)
+        return EpisodeNotes(
+            episodes = episodes,
+            understanding = (corrections + sure).joinToString("\n") { line(it) },
+            uncertain = unsure.joinToString("\n") { line(it) },
+        )
+    }
+
+    private fun saveEpisode(
+        friendId: String,
+        kind: String,
+        summary: String,
+        meaning: String?,
+        unresolved: String?,
+        confidence: Double,
+        evidence: JSONArray?,
+        sourceIds: JSONArray?,
+        occurredAt: String,
+    ) {
+        val body = summary.trim()
+        if (body.isBlank() || kind !in setOf("episode", "insight", "correction")) return
+        if (friendEpisodes(friendId).any { it.kind == kind && it.summary == body }) return
+        write(
+            "memory",
+            "friend_episodes",
+            WriteOp.CREATE,
+            buildJsonObject {
+                put("id", text(UUID.randomUUID().toString()))
+                put("friend_id", text(friendId))
+                put("kind", text(kind))
+                put("summary", text(body.take(1000)))
+                put("meaning", meaning?.let(::text) ?: JsonNull)
+                put("tone", JsonNull)
+                put("unresolved", unresolved?.let(::text) ?: JsonNull)
+                put("importance", number(if (kind == "episode") 0.5 else 0.7))
+                put("confidence", number(confidence.coerceIn(0.0, 1.0)))
+                put("evidence_json", text((evidence ?: JSONArray()).toString()))
+                put("source_message_ids_json", text((sourceIds ?: JSONArray()).toString()))
+                put("occurred_at", text(occurredAt))
+                put("created_at", text(now()))
+            },
         )
     }
 
@@ -1253,6 +1347,11 @@ class YumeRepository(
             } else {
                 ""
             }
+            val notes = if (featureEnabled("feature_memory_enabled")) {
+                episodeNotes(friend.id)
+            } else {
+                EpisodeNotes()
+            }
             val history = messages(friend.id)
                 .filter { it.id != assistantId && it.content.isNotBlank() }
                 .takeLast(20)
@@ -1266,6 +1365,9 @@ class YumeRepository(
                     append("\n\n记忆规矩：\n${MemoryEngine.LAYER_DECISION_RULES}\n\n${MemoryEngine.LAYER_EDIT_RULES}")
                 }
                 if (knowledgeText.isNotBlank()) append("\n\n你手头的资料：\n$knowledgeText")
+                if (notes.episodes.isNotBlank()) append("\n\n你们之间：\n${notes.episodes}")
+                if (notes.understanding.isNotBlank()) append("\n\n你目前对他的理解：\n${notes.understanding}")
+                if (notes.uncertain.isNotBlank()) append("\n\n你还不确定的事：\n${notes.uncertain}")
             }
             history.forEach { messages += it.role to it.content }
             val reply = openAi.streamChat(config, messages, onDelta = onDelta)
@@ -1436,6 +1538,161 @@ class YumeRepository(
                         },
                     )
                 }
+                handled += 1
+            } catch (_: Exception) {
+            }
+        }
+        return handled
+    }
+
+    suspend fun runMemoryReflection(
+        idleSeconds: Long = 5 * 60,
+        now: Instant = Instant.now(),
+    ): Int {
+        if (!featureEnabled("feature_memory_enabled")) return 0
+        val config = llmConfig() ?: return 0
+        var handled = 0
+        for (friend in friends()) {
+            try {
+                val state = read(
+                    "friend",
+                    "friend_states",
+                    mapOf("friend_id" to text(friend.id)),
+                    1,
+                ).firstOrNull() ?: continue
+                val watermark = state.str("last_reflection_at")
+                val messages = allMessages(friend.id).filter {
+                    it.role in setOf("user", "assistant") && it.content.isNotBlank()
+                }
+                val lastAt = MemoryEngine.parseTime(messages.lastOrNull()?.createdAt) ?: continue
+                if (now.epochSecond - lastAt.epochSecond < idleSeconds) continue
+                val watermarkAt = MemoryEngine.parseTime(watermark)
+                if (watermarkAt != null && lastAt <= watermarkAt) continue
+                val selected = if (watermark.isNotBlank()) {
+                    messages.filter { it.createdAt > watermark }
+                } else {
+                    messages.takeLast(80)
+                }.take(80)
+                if (selected.size < 4) continue
+                val known = friendEpisodes(friend.id).take(20)
+                    .joinToString("\n") { "- ${it.summary}" }
+                    .ifBlank { "（还没有）" }
+                val stateLabels = listOf(
+                    "affect_json" to "情绪",
+                    "energy" to "精力",
+                    "concerns_json" to "在意的事",
+                    "intent" to "意图",
+                    "inner_note" to "内心备注",
+                    "relationship_note" to "关系状态",
+                    "open_loops_json" to "没结束的话题",
+                    "active_thread" to "当前主话题",
+                )
+                val stateNote = stateLabels.mapNotNull { (key, label) ->
+                    val value = state.str(key)
+                    if (value.isBlank() || value == "[]" || value == "{}") null else "- $label: $value"
+                }.joinToString("\n").ifBlank { "（无）" }
+                val transcript = selected.joinToString("\n") { message ->
+                    "[id=${message.id}] ${if (message.role == "user") "TA" else "你"}：${message.content}"
+                }
+                val system = """你在帮一个 AI 朋友整理刚才和 TA 的对话。
+你不是在写摘要；你是在形成她真正会带进下一次对话的“经历”和“理解”。
+
+只输出一个 JSON 对象，不要 markdown 代码围栏、不要解释、不要正文：
+{
+  "episodes": [
+    {"summary":"发生了什么（带情境，不要逐句摘要）","meaning":"这对她/你们意味着什么","tone":"情绪底色","unresolved":"还挂着什么（可空）","importance":0.6,"confidence":0.8,"evidence":["对话里的短引文"],"source_message_ids":["消息 id"]}
+  ],
+  "insights": [
+    {"summary":"关于 TA 或你们关系的一条理解","meaning":"为什么这么判断","confidence":0.6,"evidence":["短引文"],"source_message_ids":["消息 id"]}
+  ],
+  "corrections": [
+    {"summary":"我上次误解了什么；TA 怎么纠正的","meaning":"下次应该怎么改","confidence":0.8,"evidence":["短引文"],"source_message_ids":["消息 id"]}
+  ],
+  "state_delta": {
+    "energy": 0.55,
+    "intent":"靠近/逗/哄/观察/沉默/问清楚/躲开",
+    "inner_note":"她私下的第一人称短句",
+    "relationship_note":"她此刻对你们关系的感受",
+    "open_loops_add":["还没说完/没解决的事"],
+    "open_loops_resolve":["已经放下的事"]
+  }
+}
+
+规则：
+· 只写真实发生过的事；没有证据就不要写。
+· evidence 用对话里的短引文；source_message_ids 用给你的消息 id。
+· 不确定的写低 confidence；宁可少写，也不要编。
+· 不要写“用户是一个敏感的人”这种标签；写具体行为/情境。
+· 不要重复已经记过的内容。
+· 没有 episodes/insights/corrections 时给空数组。"""
+                val reply = openAi.complete(
+                    config,
+                    listOf(
+                        "system" to system,
+                        "user" to "【当前状态】\n$stateNote\n\n【已经记过的（不要重复）】\n$known\n\n【刚才的对话】\n$transcript",
+                    ),
+                    temperature = 0.2,
+                )
+                val start = reply.indexOf('{')
+                val end = reply.lastIndexOf('}')
+                if (start < 0 || end < start) continue
+                val payload = JSONObject(reply.substring(start, end + 1))
+                val occurredAt = selected.last().createdAt
+                for ((field, kind) in listOf(
+                    "episodes" to "episode",
+                    "insights" to "insight",
+                    "corrections" to "correction",
+                )) {
+                    val items = payload.optJSONArray(field) ?: continue
+                    for (index in 0 until minOf(items.length(), 3)) {
+                        val item = items.optJSONObject(index) ?: continue
+                        saveEpisode(
+                            friendId = friend.id,
+                            kind = kind,
+                            summary = item.optString("summary"),
+                            meaning = item.optString("meaning").ifBlank { null },
+                            unresolved = item.optString("unresolved").ifBlank { null },
+                            confidence = item.optDouble("confidence", 0.5),
+                            evidence = item.optJSONArray("evidence"),
+                            sourceIds = item.optJSONArray("source_message_ids"),
+                            occurredAt = occurredAt,
+                        )
+                    }
+                }
+                val delta = payload.optJSONObject("state_delta")
+                val patch = buildJsonObject {
+                    put("friend_id", text(friend.id))
+                    put("last_reflection_at", text(occurredAt))
+                    if (delta != null) {
+                        if (delta.has("energy") && !delta.isNull("energy")) {
+                            put("energy", number(delta.optDouble("energy", 0.55).coerceIn(0.0, 1.0)))
+                        }
+                        for (key in listOf("intent", "inner_note", "relationship_note")) {
+                            val value = delta.optString(key)
+                            if (value.isNotBlank()) put(key, text(value))
+                        }
+                        val loops = mutableListOf<String>()
+                        val existingLoops = state.str("open_loops_json")
+                        if (existingLoops.isNotBlank()) {
+                            val parsed = JSONArray(existingLoops)
+                            for (index in 0 until parsed.length()) {
+                                parsed.optString(index).takeIf { it.isNotBlank() }?.let(loops::add)
+                            }
+                        }
+                        delta.optJSONArray("open_loops_add")?.let { adds ->
+                            for (index in 0 until adds.length()) {
+                                val value = adds.optString(index)
+                                if (value.isNotBlank() && value !in loops) loops += value
+                            }
+                            put("open_loops_json", text(JSONArray(loops).toString()))
+                        }
+                        delta.optJSONArray("open_loops_resolve")?.let { resolved ->
+                            for (index in 0 until resolved.length()) loops.remove(resolved.optString(index))
+                            put("open_loops_json", text(JSONArray(loops).toString()))
+                        }
+                    }
+                }
+                write("friend", "friend_states", WriteOp.UPDATE, patch)
                 handled += 1
             } catch (_: Exception) {
             }

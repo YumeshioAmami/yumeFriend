@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from yumefriend import episodes
 from yumefriend import memory as memory_service
 from yumefriend.core import CoreClient
 from yumefriend.study_summary import linked_summary_memories
@@ -13,6 +14,9 @@ from yumefriend.study_summary import linked_summary_memories
 class PromptContext:
     state: str = ""
     memories: str = ""
+    episodes: str = ""
+    understanding: str = ""
+    uncertain: str = ""
     knowledge: str = ""
     schedules: str = ""
     thought: str = ""
@@ -82,6 +86,7 @@ async def load_prompt_context(
         extra_memories=linked,
     )
     memory_lines = [memory_service.format_memory_line(item) for item in selected]
+    episode_sections = await episodes.prompt_sections(core, friend_id)
 
     schedule_items = sorted(
         [
@@ -128,6 +133,9 @@ async def load_prompt_context(
     return PromptContext(
         state=format_state((state.get("items") or [{}])[0]),
         memories="\n".join(memory_lines),
+        episodes=episode_sections["episodes"],
+        understanding=episode_sections["understanding"],
+        uncertain=episode_sections["uncertain"],
         knowledge="\n".join(knowledge_lines),
         schedules="\n".join(schedule_lines),
         thought=thought_items[0].get("content", "") if thought_items else "",

@@ -1,6 +1,6 @@
 {
   "module_id": "memory",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "entities": [
     {
       "name": "memories",
@@ -20,6 +20,33 @@
         "expires_at": "TEXT",
         "created_at": "TEXT",
         "refreshed_at": "TEXT",
+        "updated_at": "TEXT",
+        "deleted_at": "TEXT",
+        "origin_device_id": "TEXT",
+        "origin_product_id": "TEXT"
+      }
+    },
+    {
+      "name": "friend_episodes",
+      "key": [
+        "id"
+      ],
+      "sync": true,
+      "assets": false,
+      "columns": {
+        "id": "TEXT",
+        "friend_id": "TEXT",
+        "kind": "TEXT",
+        "summary": "TEXT",
+        "meaning": "TEXT",
+        "tone": "TEXT",
+        "unresolved": "TEXT",
+        "importance": "REAL",
+        "confidence": "REAL",
+        "evidence_json": "TEXT",
+        "source_message_ids_json": "TEXT",
+        "occurred_at": "TEXT",
+        "created_at": "TEXT",
         "updated_at": "TEXT",
         "deleted_at": "TEXT",
         "origin_device_id": "TEXT",
@@ -71,6 +98,13 @@
         "ALTER TABLE memories_v3 RENAME TO memories;",
         "CREATE INDEX IF NOT EXISTS idx_memories_friend_layer ON memories(friend_id, layer);",
         "CREATE INDEX IF NOT EXISTS idx_memories_expires ON memories(expires_at) WHERE expires_at IS NOT NULL;"
+      ]
+    },
+    {
+      "version": 4,
+      "sql": [
+        "CREATE TABLE friend_episodes (id TEXT PRIMARY KEY, friend_id TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, meaning TEXT, tone TEXT, unresolved TEXT, importance REAL NOT NULL DEFAULT 0.5, confidence REAL NOT NULL DEFAULT 0.5, evidence_json TEXT NOT NULL DEFAULT '[]', source_message_ids_json TEXT NOT NULL DEFAULT '[]', occurred_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT, deleted_at TEXT, origin_device_id TEXT NOT NULL, origin_product_id TEXT NOT NULL);",
+        "CREATE INDEX IF NOT EXISTS idx_friend_episodes_friend_time ON friend_episodes(friend_id, occurred_at);"
       ]
     }
   ],

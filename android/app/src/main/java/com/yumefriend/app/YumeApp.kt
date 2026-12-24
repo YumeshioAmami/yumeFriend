@@ -58,6 +58,7 @@ class YumeApp : Application() {
         CoroutineScope(Dispatchers.IO).launch {
             repository.purgeExpiredMemories()
             repository.runMemoryCatchup()
+            repository.runMemoryReflection()
             ScheduleAlarms.refresh(this@YumeApp)
         }
     }

@@ -14,8 +14,8 @@ import httpx
 import pytest
 from starlette.requests import Request
 
+from yumefriend import episodes, memory_catchup, memory_reflection
 from yumefriend import memory as memory_service
-from yumefriend import memory_catchup
 from yumefriend.context import load_prompt_context
 from yumefriend.core import CoreClient
 from yumefriend.life import pause_life, read_life, resume_life
@@ -608,6 +608,107 @@ def test_memory_catchup_uses_watermark_known_memories_and_dedup(host):
             ))["items"][0]
             assert state["last_catchup_at"] == "2026-12-24T11:51:00Z"
             again = await memory_catchup.run_for_friend(
+                core,
+                {"id": "f", "name": "测试"},
+                SimpleNamespace(base_url="", api_key="test", model="test"),
+                now=now,
+                complete=fake_complete,
+            )
+            assert again["scanned"] == 0
+        finally:
+            await core.close()
+
+    asyncio.run(verify())
+
+
+def test_memory_reflection_writes_episodes_updates_state_and_injects_notes(host):
+    _, _, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        try:
+            now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+            await core.write("friend", "friend_states", "create", {
+                "friend_id": "f",
+                "energy": 0.4,
+                "open_loops_json": "[\"旧的挂念\"]",
+            })
+            for index, (role, content, stamp) in enumerate([
+                ("user", "我今天把拖了很久的事做完了", "2026-12-24T11:40:00Z"),
+                ("assistant", "听起来你终于松了一口气", "2026-12-24T11:41:00Z"),
+                ("user", "嗯，你刚才其实误会我意思了", "2026-12-24T11:42:00Z"),
+                ("assistant", "抱歉，我理解偏了", "2026-12-24T11:43:00Z"),
+            ]):
+                await core.write("chat", "messages", "create", {
+                    "id": f"reflect-{index}",
+                    "friend_id": "f",
+                    "role": role,
+                    "kind": "chat",
+                    "content": content,
+                    "proactive": 0,
+                    "status": "completed",
+                    "created_at": stamp,
+                })
+
+            async def fake_complete(_config, messages):
+                assert "reflect-2" in messages[1]["content"]
+                return json.dumps({
+                    "episodes": [{
+                        "summary": "他完成了拖延很久的事",
+                        "meaning": "他需要被肯定，不是被分析",
+                        "tone": "轻松",
+                        "unresolved": "",
+                        "importance": 0.7,
+                        "confidence": 0.8,
+                        "evidence": ["终于松了一口气"],
+                        "source_message_ids": ["reflect-0", "reflect-1"],
+                    }],
+                    "insights": [{
+                        "summary": "被理解比被建议更重要",
+                        "meaning": "先接住再回应",
+                        "confidence": 0.7,
+                        "evidence": ["你刚才其实误会我意思了"],
+                        "source_message_ids": ["reflect-2"],
+                    }],
+                    "corrections": [{
+                        "summary": "刚才把松一口气误解成需要建议",
+                        "meaning": "下次先确认他的感受",
+                        "confidence": 0.9,
+                        "evidence": ["你刚才其实误会我意思了"],
+                        "source_message_ids": ["reflect-2"],
+                    }],
+                    "state_delta": {
+                        "energy": 0.65,
+                        "intent": "靠近",
+                        "inner_note": "以后先听他说完",
+                        "relationship_note": "更靠近了一点",
+                        "open_loops_add": ["问问他做完后的感受"],
+                        "open_loops_resolve": ["旧的挂念"],
+                    },
+                }, ensure_ascii=False)
+
+            stats = await memory_reflection.run_for_friend(
+                core,
+                {"id": "f", "name": "测试"},
+                SimpleNamespace(base_url="", api_key="test", model="test"),
+                now=now,
+                complete=fake_complete,
+            )
+            assert stats == {"scanned": 4, "episodes": 1, "insights": 1, "corrections": 1}
+            stored = (await core.read_all("memory", "friend_episodes", filter={"friend_id": "f"}))["items"]
+            assert {item["kind"] for item in stored} == {"episode", "insight", "correction"}
+            state = (await core.read(
+                "friend", "friend_states", filter={"friend_id": "f"}, limit=1,
+            ))["items"][0]
+            assert state["energy"] == 0.65
+            assert state["inner_note"] == "以后先听他说完"
+            assert state["last_reflection_at"] == "2026-12-24T11:43:00Z"
+            assert "旧的挂念" not in state["open_loops_json"]
+            assert "问问他做完后的感受" in state["open_loops_json"]
+            notes = await episodes.prompt_sections(core, "f")
+            assert "他完成了拖延很久的事" in notes["episodes"]
+            assert "被理解比被建议更重要" in notes["understanding"]
+            again = await memory_reflection.run_for_friend(
                 core,
                 {"id": "f", "name": "测试"},
                 SimpleNamespace(base_url="", api_key="test", model="test"),

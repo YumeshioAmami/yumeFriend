@@ -239,7 +239,10 @@ private fun YumeRoot(repository: YumeRepository) {
     LaunchedEffect(repository) {
         while (true) {
             delay(30_000)
-            withContext(Dispatchers.IO) { repository.runMemoryCatchup() }
+            withContext(Dispatchers.IO) {
+                repository.runMemoryCatchup()
+                repository.runMemoryReflection()
+            }
         }
     }
     if (tab == "friends" && chatFriend == null) {

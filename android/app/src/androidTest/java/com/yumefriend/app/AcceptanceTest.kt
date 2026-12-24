@@ -22,9 +22,11 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -121,14 +123,18 @@ class AcceptanceTest {
         val legacy = modules.map { loaded ->
             if (loaded.manifest.moduleId !in setOf("memory", "schedule")) loaded else loaded.copy(
                 manifest = loaded.manifest.copy(
-                    entities = loaded.manifest.entities.map {
-                        when {
-                            loaded.manifest.moduleId == "memory" && it.name == "memories" ->
-                                it.copy(columns = oldMemoryColumns)
-                            it.name.endsWith("_events") -> it.copy(columns = it.columns - "deleted_at")
-                            else -> it
+                    entities = loaded.manifest.entities
+                        .filterNot {
+                            loaded.manifest.moduleId == "memory" && it.name == "friend_episodes"
                         }
-                    },
+                        .map {
+                            when {
+                                loaded.manifest.moduleId == "memory" && it.name == "memories" ->
+                                    it.copy(columns = oldMemoryColumns)
+                                it.name.endsWith("_events") -> it.copy(columns = it.columns - "deleted_at")
+                                else -> it
+                            }
+                        },
                     migrations = loaded.manifest.migrations.filter { it.version == 1 },
                 ),
             )
@@ -241,6 +247,80 @@ class AcceptanceTest {
                 now = Instant.parse("2026-12-24T12:00:00Z"),
             )
             assertEquals(0, again)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun memoryReflectionWritesEpisodesUpdatesStateAndInjectsNotes() = runBlocking {
+        val friend = repo.createFriend("记忆反思", "", "")
+        var capturedPrompt = ""
+        val reflectionContent = """{"episodes":[{"summary":"he finished the task","meaning":"needs acknowledgement","tone":"relief","unresolved":"","importance":0.7,"confidence":0.8,"evidence":["done"],"source_message_ids":["r0"]}],"insights":[{"summary":"listen first","meaning":"ack before advice","confidence":0.7,"evidence":["misunderstood"],"source_message_ids":["r2"]}],"corrections":[{"summary":"misread relief as advice request","meaning":"confirm feelings first","confidence":0.9,"evidence":["misunderstood"],"source_message_ids":["r2"]}],"state_delta":{"energy":0.65,"intent":"close","inner_note":"listen first","relationship_note":"closer","open_loops_add":["ask how he feels"],"open_loops_resolve":[]}}"""
+        val server = object : NanoHTTPD(0) {
+            override fun serve(session: IHTTPSession): Response {
+                val files = HashMap<String, String>()
+                session.parseBody(files)
+                val body = JSONObject(files.getValue("postData"))
+                if (body.optBoolean("stream")) {
+                    capturedPrompt = body.getJSONArray("messages").getJSONObject(0).getString("content")
+                    return newFixedLengthResponse(
+                        Response.Status.OK,
+                        "text/event-stream",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n",
+                    )
+                }
+                val response = JSONObject().put(
+                    "choices",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "message",
+                            JSONObject().put("content", reflectionContent),
+                        ),
+                    ),
+                ).toString()
+                return newFixedLengthResponse(response)
+            }
+        }
+        server.start()
+        try {
+            repo.putSetting("llm_base_url", "\"http://127.0.0.1:${server.listeningPort}/v1\"")
+            repo.putSetting("llm_api_key", "\"test\"")
+            repo.putSetting("llm_model", "\"test\"")
+            val texts = listOf(
+                Triple("r0", "user", "I finally finished the task"),
+                Triple("r1", "assistant", "you sound relieved"),
+                Triple("r2", "user", "you misunderstood me earlier"),
+                Triple("r3", "assistant", "sorry I got it wrong"),
+            )
+            texts.forEachIndexed { index, (id, role, content) ->
+                write("chat", "messages", "id" to id, "friend_id" to friend.id,
+                    "role" to role, "kind" to "chat", "content" to content,
+                    "proactive" to 0, "status" to "completed",
+                    "created_at" to "2026-12-24T11:4${index}:00Z")
+            }
+            val handled = repo.runMemoryReflection(
+                idleSeconds = 300,
+                now = Instant.parse("2026-12-24T12:00:00Z"),
+            )
+            assertEquals(1, handled)
+            val stored = core.read(
+                ReadRequest("memory", "friend_episodes", mapOf("friend_id" to JsonPrimitive(friend.id))),
+            ).items
+            assertEquals(setOf("episode", "insight", "correction"), stored.map { it["kind"]?.jsonPrimitive?.content }.toSet())
+            val state = core.read(
+                ReadRequest("friend", "friend_states", mapOf("friend_id" to JsonPrimitive(friend.id))),
+            ).items.single()
+            assertEquals("2026-12-24T11:43:00Z", state["last_reflection_at"]?.jsonPrimitive?.content)
+            assertEquals(0.65, state["energy"]?.jsonPrimitive?.double)
+            assertEquals(0, repo.runMemoryReflection(
+                idleSeconds = 300,
+                now = Instant.parse("2026-12-24T12:00:00Z"),
+            ))
+            assertTrue(repo.sendMessageStream(friend, "hello").toList().last() is ChatEvent.End)
+            assertTrue(capturedPrompt.contains("he finished the task"))
+            assertTrue(capturedPrompt.contains("listen first"))
+            assertTrue(capturedPrompt.contains("misread relief as advice request"))
         } finally {
             server.stop()
         }
