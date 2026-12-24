@@ -24,6 +24,7 @@ import {
   listMemories,
   listMemoryEvents,
   listSamples,
+  listStyleEvents,
   listSchedules,
   listThoughts,
   listVisualPacks,
@@ -34,7 +35,8 @@ import {
   readFile,
   resumeLife,
   rollbackStyle,
-  saveStyle,
+  resetStyle,
+  saveStyleChanges,
   searchDocuments,
   settleSchedule,
   uploadDocument,
@@ -52,6 +54,10 @@ import {
   type MemoryEvent,
   type Schedule,
   type SearchHit,
+  type StyleChangeInput,
+  type StyleEvent,
+  type StyleProfile,
+  type StyleSectionKey,
   type Thought,
   type Voice,
   type VisualPack,
@@ -838,12 +844,78 @@ function ThoughtPanel({ friendId }: { friendId: string }) {
   );
 }
 
+const STYLE_SECTIONS: StyleSectionKey[] = ["length", "tone", "diction", "structure", "situations", "keep"];
+const STYLE_LABELS: Record<StyleSectionKey, string> = {
+  length: "长度",
+  tone: "语气",
+  diction: "用词和口癖",
+  structure: "解释和结构",
+  situations: "不同场景",
+  keep: "做得好的地方",
+};
+const STYLE_LIMITS: Record<StyleSectionKey, number> = {
+  length: 3,
+  tone: 4,
+  diction: 4,
+  structure: 3,
+  situations: 4,
+  keep: 3,
+};
+type StyleDraftLine = { id: string; text: string; hits: number; isNew: boolean };
+type StyleDraft = Record<StyleSectionKey, StyleDraftLine[]>;
+
+function styleDraft(profile: StyleProfile | null): StyleDraft {
+  const next = {} as StyleDraft;
+  for (const section of STYLE_SECTIONS) {
+    next[section] = (profile?.profile.sections[section] ?? []).map((line) => ({
+      id: line.id,
+      text: line.text,
+      hits: line.hits,
+      isNew: false,
+    }));
+  }
+  return next;
+}
+
+function styleEventLabel(event: StyleEvent): string {
+  if (event.event_type === "manual") return "手动编辑";
+  if (event.event_type === "reset") return "清空档案";
+  if (event.event_type === "rollback") return "回滚";
+  if (event.event_type === "fallback") return "保守兜底";
+  return "她学到一条";
+}
+
+function styleEventSummary(event: StyleEvent): string {
+  if (event.summary) return event.summary;
+  let changes: Array<Record<string, unknown>> = event.changes ?? [];
+  if (!changes.length && event.changes_json) {
+    try {
+      const parsed = JSON.parse(event.changes_json);
+      if (Array.isArray(parsed)) changes = parsed;
+    } catch {
+      changes = [];
+    }
+  }
+  const parts = changes.map((item) => {
+    const section = String(item.section ?? "");
+    const lesson = String(item.lesson ?? "").trim();
+    return lesson ? `${STYLE_LABELS[section as StyleSectionKey] ?? section}：${lesson}` : `${section} ${item.action ?? ""}`;
+  });
+  return parts.filter(Boolean).join("；") || "一次修改";
+}
+
 function StylePanel({ friendId }: { friendId: string }) {
   const errorRef = useRef<HTMLDivElement>(null);
-  const [profile, setProfile] = useState("");
+  const [profile, setProfile] = useState<StyleProfile | null>(null);
+  const [draft, setDraft] = useState<StyleDraft>(() => styleDraft(null));
+  const [events, setEvents] = useState<StyleEvent[]>([]);
   const [samples, setSamples] = useState<ExpressionSample[]>([]);
-  const [text, setText] = useState("");
+  const [sampleText, setSampleText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [hint, setHint] = useState("");
   const [error, setError] = useState("");
+  const [showEvents, setShowEvents] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
     if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
@@ -851,12 +923,16 @@ function StylePanel({ friendId }: { friendId: string }) {
 
   const load = async () => {
     try {
-      const [style, sampleResult] = await Promise.all([
+      const [style, sampleResult, eventResult] = await Promise.all([
         getStyle(friendId),
         listSamples(friendId),
+        listStyleEvents(friendId),
       ]);
-      setProfile(style.profile_json);
+      setProfile(style);
+      setDraft(styleDraft(style));
       setSamples(sampleResult.items);
+      setEvents(eventResult.items);
+      setError("");
     } catch (reason) {
       setError(String(reason));
     }
@@ -866,67 +942,244 @@ function StylePanel({ friendId }: { friendId: string }) {
     void load();
   }, [friendId]);
 
+  const changeLine = (section: StyleSectionKey, id: string, text: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      [section]: prev[section].map((line) => (line.id === id ? { ...line, text } : line)),
+    }));
+  };
+
+  const addLine = (section: StyleSectionKey) => {
+    setDraft((prev) => ({
+      ...prev,
+      [section]: [
+        ...prev[section],
+        { id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text: "", hits: 0, isNew: true },
+      ],
+    }));
+  };
+
+  const removeLine = (section: StyleSectionKey, id: string) => {
+    setDraft((prev) => ({ ...prev, [section]: prev[section].filter((line) => line.id !== id) }));
+  };
+
+  const saveStyle = async () => {
+    if (busy) return;
+    setBusy(true);
+    setHint("");
+    setError("");
+    try {
+      const changes: StyleChangeInput[] = [];
+      for (const section of STYLE_SECTIONS) {
+        const current = draft[section];
+        const oldLines = profile?.profile.sections[section] ?? [];
+        const oldById = new Map(oldLines.map((line) => [line.id, line]));
+        const currentIds = new Set(current.map((line) => line.id));
+        for (const line of current) {
+          const text = line.text.trim();
+          const old = oldById.get(line.id);
+          if (!text) {
+            if (old) changes.push({ action: "remove", section, target_id: line.id });
+            continue;
+          }
+          if (!old || line.isNew) changes.push({ action: "add", section, lesson: text });
+          else if (text !== old.text) changes.push({ action: "update", section, target_id: line.id, lesson: text });
+        }
+        for (const old of oldLines) {
+          if (!currentIds.has(old.id)) changes.push({ action: "remove", section, target_id: old.id });
+        }
+      }
+      if (!changes.length) {
+        setHint("没有改动");
+        return;
+      }
+      for (let index = 0; index < changes.length; index += 6) {
+        await saveStyleChanges(friendId, changes.slice(index, index + 6), "手动编辑说话方式档案");
+      }
+      await load();
+      setHint("说话方式档案已保存");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rollback = async (eventId?: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await rollbackStyle(friendId, eventId);
+      await load();
+      setHint("已回到这次修改之前");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reset = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await resetStyle(friendId);
+      setConfirmReset(false);
+      await load();
+      setHint("档案已清空；人格和表达样本没有动");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div>
-        <div className="mb-1 text-xs text-stone-500">说话方式</div>
-        <textarea
-          className="h-32 w-full resize-none rounded border border-stone-300 px-2 py-1.5 text-sm"
-          placeholder='例如 {"语气":"自然","句长":"短"}'
-          value={profile}
-          onChange={(event) => setProfile(event.target.value)}
-        />
-        <div className="mt-2 flex gap-2">
-          <button
-            className="rounded bg-stone-800 px-3 py-1.5 text-xs text-white"
-            onClick={async () => {
-              await saveStyle(friendId, profile);
-              await load();
-            }}
-          >
-            保存
-          </button>
-          <button
-            className="rounded border border-stone-300 px-3 py-1.5 text-xs text-stone-600"
-            onClick={async () => {
-              try {
-                const style = await rollbackStyle(friendId);
-                setProfile(style.profile_json);
-                await load();
-              } catch (reason) {
-                setError(String(reason));
-              }
-            }}
-          >
-            回滚
-          </button>
-        </div>
+        <div className="text-xs font-medium text-stone-700">说话方式档案</div>
+        <p className="mt-1 text-[11px] leading-relaxed text-stone-400">
+          不是人格，也不是普通记忆；只影响怎么说话。原始反馈留在学习记录里，版本 {profile?.version ?? 0}。
+        </p>
+        {hint && <p className="mt-2 text-xs text-stone-500">{hint}</p>}
       </div>
-      <div>
-        <div className="mb-1 text-xs text-stone-500">表达样本</div>
-        <div className="flex gap-2">
-          <input
-            className="min-w-0 flex-1 rounded border border-stone-300 px-2 py-1.5 text-xs"
-            placeholder="她平时会怎么说"
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-          />
-          <button
-            className="rounded bg-stone-800 px-3 py-1.5 text-xs text-white"
-            onClick={async () => {
-              if (!text.trim()) return;
-              await createSample(friendId, { text: text.trim(), kind: "voice" });
-              setText("");
-              await load();
-            }}
-          >
-            添加
+      {STYLE_SECTIONS.map((section) => {
+        const lines = draft[section];
+        const limit = profile?.limits[section] ?? STYLE_LIMITS[section];
+        return (
+          <div key={section} className="rounded border border-stone-200 p-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-stone-700">{profile?.labels[section] ?? STYLE_LABELS[section]}</span>
+              <span className="text-[10px] text-stone-400">{lines.length} / {limit}</span>
+              {lines.length < limit && (
+                <button
+                  className="ml-auto rounded-full border border-stone-300 px-2 py-0.5 text-[10px] text-stone-500 disabled:opacity-40"
+                  disabled={busy}
+                  onClick={() => addLine(section)}
+                >
+                  ＋ 加一条
+                </button>
+              )}
+            </div>
+            <div className="mt-1.5 space-y-1.5">
+              {lines.length === 0 && <p className="text-[11px] text-stone-400">（还没有）</p>}
+              {lines.map((line) => (
+                <div key={line.id} className="flex items-center gap-1.5">
+                  <input
+                    className="min-w-0 flex-1 rounded border border-stone-300 px-2 py-1 text-xs"
+                    maxLength={60}
+                    placeholder="一条可执行的说话规则，最多 60 字"
+                    value={line.text}
+                    disabled={busy}
+                    onChange={(event) => changeLine(section, line.id, event.target.value)}
+                  />
+                  {!line.isNew && line.hits > 1 && <span className="text-[10px] text-stone-400">×{line.hits}</span>}
+                  <button
+                    className="px-1 text-sm text-stone-400 hover:text-red-500 disabled:opacity-40"
+                    disabled={busy}
+                    onClick={() => removeLine(section, line.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          className="rounded bg-stone-800 px-3 py-1.5 text-xs text-white disabled:opacity-40"
+          disabled={busy}
+          onClick={() => void saveStyle()}
+        >
+          {busy ? "处理中…" : "保存修改"}
+        </button>
+        <button
+          className="rounded border border-stone-300 px-3 py-1.5 text-xs text-stone-600 disabled:opacity-40"
+          disabled={busy}
+          onClick={() => setShowEvents((value) => !value)}
+        >
+          学习记录（{events.length}）
+        </button>
+        {confirmReset ? (
+          <span className="flex items-center gap-1">
+            <button className="rounded border border-red-300 px-2 py-1 text-xs text-red-500" onClick={() => void reset()}>
+              确定清空
+            </button>
+            <button className="px-2 py-1 text-xs text-stone-400" onClick={() => setConfirmReset(false)}>
+              取消
+            </button>
+          </span>
+        ) : (
+          <button className="ml-auto px-2 py-1 text-xs text-stone-400 hover:text-red-500" onClick={() => setConfirmReset(true)}>
+            清空档案
           </button>
+        )}
+      </div>
+      {showEvents && (
+        <div className="space-y-2 border-t border-stone-200 pt-3">
+          {events.length === 0 && <p className="text-xs text-stone-400">还没有学习记录。</p>}
+          {events.map((event) => (
+            <div key={event.id} className="rounded border border-stone-200 p-2">
+              <div className="flex items-center gap-2 text-[11px] text-stone-500">
+                <span>{styleEventLabel(event)}</span>
+                <span>v{event.before_version} → v{event.after_version}</span>
+                <span className="ml-auto text-stone-400">{new Date(event.created_at).toLocaleString("zh-CN")}</span>
+              </div>
+              <p className="mt-1 text-xs text-stone-700">{styleEventSummary(event)}</p>
+              {event.user_text && <p className="mt-0.5 truncate text-[11px] text-stone-400">你当时说：{event.user_text}</p>}
+              <button
+                className="mt-1 text-[11px] text-stone-600 underline disabled:opacity-40"
+                disabled={busy}
+                onClick={() => void rollback(event.id)}
+              >
+                回到这次之前
+              </button>
+            </div>
+          ))}
         </div>
+      )}
+      <div className="border-t border-stone-200 pt-3">
+        <div className="text-xs font-medium text-stone-700">表达样本</div>
+        <p className="mt-1 text-[11px] leading-relaxed text-stone-400">
+          写她平时真实会说的话（每行一段，最多 16 条注入）；用来学语气，不是句式模板，不改人格。
+        </p>
+        <textarea
+          className="mt-2 h-24 w-full resize-none rounded border border-stone-300 px-2 py-1.5 text-xs"
+          placeholder={"例如：\n今天也辛苦了，先把饭吃了再说。\n……你昨晚又几点睡的？"}
+          value={sampleText}
+          onChange={(event) => setSampleText(event.target.value)}
+        />
+        <button
+          className="mt-1 rounded bg-stone-800 px-3 py-1.5 text-xs text-white disabled:opacity-40"
+          disabled={busy || !sampleText.trim()}
+          onClick={async () => {
+            const lines = sampleText.split("\n").map((line) => line.trim()).filter(Boolean);
+            if (!lines.length) return;
+            setBusy(true);
+            setError("");
+            try {
+              for (const line of lines) {
+                await createSample(friendId, { text: line, kind: "voice" });
+              }
+              setSampleText("");
+              await load();
+            } catch (reason) {
+              setError(String(reason));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          添加样本
+        </button>
         <div className="mt-2 space-y-2">
           {samples.map((sample) => (
             <div key={sample.id} className="flex items-start gap-2 text-sm">
-              <span className="min-w-0 flex-1 text-stone-700">{sample.text}</span>
+              <span className="min-w-0 flex-1 whitespace-pre-wrap text-stone-700">{sample.text}</span>
               <button
                 className="text-xs text-red-500"
                 onClick={async () => {
@@ -1467,11 +1720,33 @@ function LogPanel() {
   );
 }
 
+const PERSONALITY_TEMPLATE = [
+  "# 身份背景",
+  "你是谁、多大、做什么、和对方怎么认识的",
+  "",
+  "# 性格",
+  "脾气怎么样、在意什么、讨厌什么。尽量写具体行为，不堆形容词",
+  "",
+  "# 说话习惯",
+  "怎么称呼对方、句子长短、口头禅、会不会用括号写动作或表情",
+  "",
+  "# 你对对方的态度",
+  "亲近还是疏远、怎么关心、什么会不高兴、会不会吐槽",
+  "",
+  "# 示例对话",
+  "对方：……",
+  "你：……",
+  "",
+  "对方：……",
+  "你：……",
+].join("\n");
+
 function PersonaPanel({ friend }: { friend: Friend }) {
   const { loadFriends, deleteFriend } = useApp();
   const [name, setName] = useState(friend.name);
   const [personality, setPersonality] = useState(friend.personality);
   const [instructions, setInstructions] = useState(friend.custom_instructions);
+  const [temperature, setTemperature] = useState<number | null>(friend.temperature ?? null);
   const [presence, setPresence] = useState(friend.presence ?? 1);
   const [avatarId, setAvatarId] = useState(friend.avatar_asset_id ?? null);
   const [voiceId, setVoiceId] = useState(friend.voice_id ?? "");
@@ -1489,6 +1764,7 @@ function PersonaPanel({ friend }: { friend: Friend }) {
     setName(friend.name);
     setPersonality(friend.personality);
     setInstructions(friend.custom_instructions);
+    setTemperature(friend.temperature ?? null);
     setPresence(friend.presence ?? 1);
     setAvatarId(friend.avatar_asset_id ?? null);
     setVoiceId(friend.voice_id ?? "");
@@ -1498,6 +1774,7 @@ function PersonaPanel({ friend }: { friend: Friend }) {
     friend.name,
     friend.personality,
     friend.custom_instructions,
+    friend.temperature,
     friend.presence,
     friend.avatar_asset_id,
     friend.voice_id,
@@ -1540,18 +1817,54 @@ function PersonaPanel({ friend }: { friend: Friend }) {
             placeholder="名字"
             onChange={(event) => setName(event.target.value)}
           />
+          <div className="flex items-center justify-between text-[11px] text-stone-500">
+            <span>人格（身份背景 / 性格 / 说话习惯 / 对对方的态度 / 示例对话）</span>
+            <button
+              className="rounded border border-stone-300 px-2 py-0.5 text-[11px] text-stone-500"
+              onClick={() => setPersonality(PERSONALITY_TEMPLATE)}
+            >
+              填入模板
+            </button>
+          </div>
           <textarea
-            className="h-28 w-full resize-none rounded border border-stone-300 px-2 py-1.5 text-sm"
-            placeholder="她是谁"
+            className="h-48 w-full resize-y rounded border border-stone-300 px-2 py-1.5 text-sm"
+            placeholder="性格、说话方式、癖好、对用户的态度……系统不会改写你写的内容"
             value={personality}
             onChange={(event) => setPersonality(event.target.value)}
           />
           <textarea
             className="h-20 w-full resize-none rounded border border-stone-300 px-2 py-1.5 text-sm"
-            placeholder="说话习惯和补充要求"
+            placeholder="补充要求：称呼、语气、禁忌、说话习惯"
             value={instructions}
             onChange={(event) => setInstructions(event.target.value)}
           />
+          <div className="rounded border border-stone-200 p-2 text-xs text-stone-600">
+            <div className="flex items-center gap-2">
+              <span>温度</span>
+              <label className="flex items-center gap-1 text-stone-500">
+                <input
+                  type="checkbox"
+                  checked={temperature === null}
+                  onChange={(event) => setTemperature(event.target.checked ? null : 0.7)}
+                />
+                跟随默认 0.7
+              </label>
+              {temperature !== null && (
+                <>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.1}
+                    value={temperature}
+                    onChange={(event) => setTemperature(Number(event.target.value))}
+                  />
+                  <span className="w-8 tabular-nums">{temperature.toFixed(1)}</span>
+                </>
+              )}
+            </div>
+            <p className="mt-1 text-[11px] text-stone-400">越高越跳、越低越稳；只影响这个朋友。</p>
+          </div>
           <label className="flex items-center gap-2 text-xs text-stone-600">
             <input
               type="checkbox"
@@ -1568,6 +1881,7 @@ function PersonaPanel({ friend }: { friend: Friend }) {
                 personality,
                 custom_instructions: instructions,
                 presence,
+                temperature,
               });
               await loadFriends();
             }}

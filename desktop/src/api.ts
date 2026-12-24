@@ -17,6 +17,7 @@ export type Friend = {
   visual_pack_id?: string | null;
   portrait_transform_json?: string | null;
   life_enabled?: number;
+  temperature?: number | null;
 };
 
 export type Message = {
@@ -94,10 +95,45 @@ export type ExpressionSample = {
   situation: string;
 };
 
+export type StyleSectionKey = "length" | "tone" | "diction" | "structure" | "situations" | "keep";
+
+export type StyleLine = {
+  id: string;
+  text: string;
+  hits: number;
+  created_at: string;
+  updated_at: string;
+};
+
 export type StyleProfile = {
   friend_id: string;
-  profile_json: string;
   version: number;
+  profile: { version: number; sections: Record<StyleSectionKey, StyleLine[]> };
+  profile_json: string;
+  labels: Record<StyleSectionKey, string>;
+  limits: Record<StyleSectionKey, number>;
+};
+
+export type StyleChangeInput = {
+  action: "add" | "update" | "remove";
+  section: StyleSectionKey;
+  target_id?: string;
+  lesson?: string;
+  why?: string;
+};
+
+export type StyleEvent = {
+  id: string;
+  event_type: string;
+  summary: string | null;
+  changes_json: string | null;
+  user_text: string | null;
+  assistant_excerpt: string | null;
+  reason: string | null;
+  before_version: number;
+  after_version: number;
+  created_at: string;
+  changes?: Array<Record<string, unknown>>;
 };
 
 export type Document = {
@@ -398,15 +434,30 @@ export function getStyle(friendId: string): Promise<StyleProfile> {
   return request(`/friends/${friendId}/style`);
 }
 
-export function saveStyle(friendId: string, profileJson: string): Promise<StyleProfile> {
-  return request(`/friends/${friendId}/style`, {
-    method: "PUT",
-    body: JSON.stringify({ profile_json: profileJson }),
+export function saveStyleChanges(
+  friendId: string,
+  changes: StyleChangeInput[],
+  summary?: string,
+): Promise<{ version: number; event_id: string }> {
+  return request(`/friends/${friendId}/style/changes`, {
+    method: "POST",
+    body: JSON.stringify({ changes, summary }),
   });
 }
 
-export function rollbackStyle(friendId: string): Promise<StyleProfile> {
-  return request(`/friends/${friendId}/style/rollback`, { method: "POST" });
+export function listStyleEvents(friendId: string): Promise<ListResult<StyleEvent>> {
+  return request(`/friends/${friendId}/style/events`);
+}
+
+export function rollbackStyle(friendId: string, eventId?: string): Promise<StyleProfile> {
+  return request(`/friends/${friendId}/style/rollback`, {
+    method: "POST",
+    body: JSON.stringify(eventId ? { event_id: eventId } : {}),
+  });
+}
+
+export function resetStyle(friendId: string): Promise<StyleProfile> {
+  return request(`/friends/${friendId}/style`, { method: "DELETE" });
 }
 
 export function listDocuments(friendId: string): Promise<ListResult<Document>> {

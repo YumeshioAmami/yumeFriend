@@ -6,6 +6,7 @@ from typing import Any
 
 from yumefriend import embedding, episodes
 from yumefriend import memory as memory_service
+from yumefriend import style as style_service
 from yumefriend.core import CoreClient
 from yumefriend.study_summary import linked_summary_memories
 
@@ -48,12 +49,7 @@ async def load_prompt_context(
         filter={"friend_id": friend_id},
         limit=100,
     )
-    style = await core.read(
-        "expression",
-        "style_profiles",
-        filter={"friend_id": friend_id},
-        limit=1,
-    )
+    style_note = await style_service.prompt_note(core, friend_id)
     samples = await core.read(
         "expression",
         "expression_samples",
@@ -108,7 +104,6 @@ async def load_prompt_context(
         reverse=True,
     )
 
-    style_item = (style.get("items") or [{}])[0]
     expression_lines = [
         f"- {item.get('text', '')}" for item in samples.get("items", [])
     ]
@@ -140,7 +135,7 @@ async def load_prompt_context(
         knowledge="\n".join(knowledge_lines),
         schedules="\n".join(schedule_lines),
         thought=thought_items[0].get("content", "") if thought_items else "",
-        style=style_item.get("profile_json", ""),
+        style=style_note,
         expression="\n".join(expression_lines),
         life="\n".join(life_lines),
     )

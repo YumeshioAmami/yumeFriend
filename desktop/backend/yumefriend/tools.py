@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from yumefriend import DATA_DIR, embedding
 from yumefriend import memory as memory_service
+from yumefriend import style as style_service
 from yumefriend.assets import save_asset
 from yumefriend.core import CoreClient
 from yumefriend.features import schedule_event
@@ -190,6 +191,37 @@ TOOL_SPECS = {
             },
         },
     },
+    "reflect_speech": {
+        "type": "function",
+        "function": {
+            "name": "reflect_speech",
+            "description": "把用户对说话方式的明确反馈写进长期说话方式档案。只在用户明确评价表达方式时调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "changes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["add", "update", "remove"]},
+                                "section": {
+                                    "type": "string",
+                                    "enum": ["length", "tone", "diction", "structure", "situations", "keep"],
+                                },
+                                "target_id": {"type": "string"},
+                                "lesson": {"type": "string"},
+                                "why": {"type": "string"},
+                            },
+                            "required": ["action", "section"],
+                        },
+                    },
+                    "summary": {"type": "string"},
+                },
+                "required": ["changes"],
+            },
+        },
+    },
     "add_schedule": {
         "type": "function",
         "function": {
@@ -316,6 +348,7 @@ MODULE_TOOLS = {
     "schedule": ["add_schedule", "list_schedules", "update_schedule", "remove_schedule"],
     "thought": ["save_thought", "list_thoughts", "finish_thought"],
     "image": ["draw_image", "look_image"],
+    "expression": ["reflect_speech"],
 }
 
 
@@ -575,6 +608,15 @@ async def execute_tool(
             friend_id=friend_id,
         )
         return {"id": memory_id, "deleted": True}, []
+    if name == "reflect_speech":
+        result = await style_service.apply_changes(
+            core,
+            friend_id,
+            arguments.get("changes"),
+            summary=str(arguments.get("summary") or "") or None,
+            event_type="reflect",
+        )
+        return result, []
     if name == "add_schedule":
         result = await core.write(
             "schedule",

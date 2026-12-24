@@ -1,6 +1,6 @@
 {
   "module_id": "expression",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "entities": [
     {
       "name": "expression_samples",
@@ -47,6 +47,9 @@
         "event_type": "TEXT",
         "summary": "TEXT",
         "changes_json": "TEXT",
+        "user_text": "TEXT",
+        "assistant_excerpt": "TEXT",
+        "reason": "TEXT",
         "before_version": "INTEGER",
         "after_version": "INTEGER",
         "before_profile_json": "TEXT",
@@ -73,7 +76,18 @@
         "ALTER TABLE style_profiles ADD COLUMN deleted_at TEXT;",
         "ALTER TABLE style_events ADD COLUMN deleted_at TEXT;"
       ]
+    },
+    {
+      "version": 3,
+      "sql": [
+        "ALTER TABLE style_events ADD COLUMN user_text TEXT;",
+        "ALTER TABLE style_events ADD COLUMN assistant_excerpt TEXT;",
+        "ALTER TABLE style_events ADD COLUMN reason TEXT;"
+      ]
     }
+  ],
+  "capabilities": [
+    { "name": "expression.reflect_speech", "input": "SpeechReflection", "output": "StyleProfile" }
   ],
   "access": [
     { "product_id": "yumeFriend", "permission": "write" }

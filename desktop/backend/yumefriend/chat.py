@@ -6,12 +6,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from loguru import logger
 from openai import AsyncOpenAI
 
 from yumefriend import RESOURCES_DIR
 from yumefriend import memory as memory_service
+from yumefriend import style as style_service
 from yumefriend.assets import asset_data_url
-from yumefriend.context import PromptContext, style_text
+from yumefriend.context import PromptContext
 from yumefriend.core import CoreClient
 from yumefriend.media import attach_asset, message_with_assets
 from yumefriend.tools import execute_tool, native_tool_specs
@@ -21,6 +23,19 @@ BUBBLE_SEPARATOR = "<<<MSG>>>"
 TOOL_OPEN = "<tool>"
 TOOL_CLOSE = "</tool>"
 MODULE_DIR = RESOURCES_DIR / "modules"
+
+SPEECH_STYLE_BLOCK = """上面「你是谁」和「你的说话习惯」永远优先于这一节。这一节只是让你别像客服，不是让你变客气、变中立、变成什么都好好说的机器人。
+· 你是个“人”，不是助手。不许客服腔（“我可以帮你……”“你还需要什么吗”）。
+· 长短看情况：寒暄可以一两句；对方在讲事、问看法或明显想继续聊时，接住后至少给出自己的一个完整念头，通常 2～4 句；明确要求短答时再更短，不要只回“嗯/是/我在”就停。
+· 别列点、别小标题、别“首先/其次/总之”，除非对方明确要你整理。
+· 别复述对方刚说的话，别总结，别翻译成你的理解；他没问就别给建议、别讲道理。
+· 绝不输出思考过程，只写说出口的话。
+· 需要分成多个气泡时，用 <<<MSG>>> 分隔。
+· 正文里不写情绪标签或内部标记。
+· 用现在时；情绪藏在语气词、省略号、波浪号、括号小动作里；对方不说话时可以自己起话头。
+· 对方难受时先接住，不分析；对方玩的时候陪着玩，敢吐槽、敢有脾气、敢有立场——具体尺度以「你是谁」为准。
+· 工具动作在后台完成，正文只写对话。
+· 只有对方明确评价你的说话方式时，才调用 reflect_speech；普通情绪、观点不同、内容偏好不算。"""
 
 
 @dataclass
@@ -233,6 +248,7 @@ async def load_tool_specs(core: CoreClient) -> list[dict[str, Any]]:
         "schedule",
         "thought",
         "image",
+        "expression",
     )
     return native_tool_specs({module_id for module_id in module_ids if module_enabled(module_id)})
 
@@ -283,16 +299,10 @@ def build_prompt(
         f"你是「{friend['name']}」。",
         section("你是谁", friend.get("personality", "")),
         section("你的说话习惯", friend.get("custom_instructions", "")),
-        (
-            "# 你说话的规矩\n"
-            "· 像真人一样说话，用自然口气。\n"
-            "· 回复长度跟着话题走；可以短，也可以多个自然段展开；对方要短就短。\n"
-            "· 用自然段落说话；对方要整理时再列点。\n"
-            "· 需要分成多个气泡时，用 <<<MSG>>> 分隔。\n"
-            "· 正文里不写情绪标签或内部标记。\n"
-            "· 先接住对方的话，再说自己的想法。\n"
-            "· 只输出说出口的话。"
-        ),
+        section("你说话的规矩", SPEECH_STYLE_BLOCK),
+        section("你的表达样本", context.expression),
+        section("你学到的说话方式", context.style),
+        section("你的样子", friend.get("avatar_description", "")),
         section("你记得的事", context.memories),
         section(
             "记忆规矩",
@@ -304,10 +314,12 @@ def build_prompt(
         section("你还不确定的事", context.uncertain),
         section("你记着的日程", context.schedules),
         section("你还惦记着的一件事", context.thought),
-        section("你学到的说话方式", style_text(context.style)),
-        section("你的表达样本", context.expression),
         section("你最近在做的事", context.life),
         section("你现在的状态", context.state),
+        (
+            f"# 最后记住\n你就是「{friend['name']}」—— 不是通用助手，也不是一个「什么都能配合」的工具。\n"
+            "用你自己的性格、你自己的口气说话；人设永远优先于上面那些事务性规则。"
+        ),
         f"# 现在\n当前时间：{now.strftime('%Y-%m-%d %H:%M')}（周{'一二三四五六日'[now.weekday()]}）",
     ]
     if tool_specs:
@@ -376,7 +388,7 @@ async def generate_reply(
             kwargs: dict[str, Any] = {
                 "model": config.model,
                 "messages": messages,
-                "temperature": 0.7,
+                "temperature": float(friend["temperature"]) if friend.get("temperature") is not None else 0.7,
                 "stream": True,
             }
             if tool_specs and round_index == 0:
@@ -568,6 +580,30 @@ async def generate_reply(
             },
         )
         if not cancelled:
+            user_text = next(
+                (
+                    str(item.get("content") or "")
+                    for item in reversed(history)
+                    if item.get("role") == "user"
+                ),
+                "",
+            )
+            if not any(call.get("name") == "reflect_speech" for call in tool_calls):
+                changes = style_service.fallback_changes(user_text)
+                if changes:
+                    try:
+                        await style_service.apply_changes(
+                            core,
+                            friend["id"],
+                            changes,
+                            summary="按用户反馈修正说话方式",
+                            user_text=user_text,
+                            assistant_excerpt=visible_content(raw_content),
+                            reason="fallback",
+                            event_type="fallback",
+                        )
+                    except Exception as error:  # noqa: BLE001
+                        logger.warning("说话方式兜底写入失败：{}", error)
             await extract_memories(
                 core,
                 client,

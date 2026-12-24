@@ -170,6 +170,24 @@ private val MEMORY_SORTS = listOf(
     "created" to "写入时间",
 )
 
+private val PERSONALITY_TEMPLATE = """
+# 身份背景
+你是谁、多大、做什么、和对方怎么认识的
+
+# 性格
+脾气怎么样、在意什么、讨厌什么。尽量写具体行为，不堆形容词
+
+# 说话习惯
+怎么称呼对方、句子长短、口头禅、会不会用括号写动作或表情
+
+# 你对对方的态度
+亲近还是疏远、怎么关心、什么会不高兴、会不会吐槽
+
+# 示例对话
+对方：……
+你：……
+""".trimIndent()
+
 private fun memoryLayerLabel(value: String): String =
     MEMORY_LAYERS.firstOrNull { it.first == value }?.second ?: value
 
@@ -1658,6 +1676,285 @@ private fun MemoryPanel(repository: YumeRepository, friendId: String) {
 }
 
 @Composable
+private fun StyleEditor(repository: YumeRepository, friendId: String) {
+    var original by remember(friendId) { mutableStateOf(repository.styleProfile(friendId)) }
+    var draft by remember(friendId) { mutableStateOf(original) }
+    var events by remember(friendId) { mutableStateOf(repository.styleEvents(friendId)) }
+    var busy by remember { mutableStateOf(false) }
+    var hint by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var showEvents by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
+
+    fun reload() {
+        val next = repository.styleProfile(friendId)
+        original = next
+        draft = next
+        events = repository.styleEvents(friendId)
+    }
+
+    fun replaceSection(section: String, lines: List<StyleLine>) {
+        draft = draft.copy(sections = draft.sections + (section to lines))
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "不是人格，也不是普通记忆；只影响怎么说话。版本 ${original.version}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (hint.isNotBlank()) Text(hint, style = MaterialTheme.typography.bodySmall)
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+        SpeechStyle.SECTIONS.forEach { section ->
+            val lines = draft.lines(section)
+            val limit = SpeechStyle.LIMITS.getValue(section)
+            Column(
+                Modifier.fillMaxWidth().border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant,
+                    RoundedCornerShape(8.dp),
+                ).padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(SpeechStyle.LABELS.getValue(section), style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "${lines.size}/$limit",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (lines.size < limit) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = {
+                            replaceSection(
+                                section,
+                                lines + StyleLine("new-${System.nanoTime()}", "", 0),
+                            )
+                        }) { Text("＋ 加一条") }
+                    }
+                }
+                if (lines.isEmpty()) {
+                    Text(
+                        "（还没有）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                lines.forEach { line ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            line.text,
+                            { value ->
+                                replaceSection(
+                                    section,
+                                    lines.map {
+                                        if (it.id == line.id) it.copy(text = value.take(60)) else it
+                                    },
+                                )
+                            },
+                            Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = { Text("一条可执行的说话规则") },
+                        )
+                        TextButton(onClick = {
+                            replaceSection(section, lines.filter { it.id != line.id })
+                        }) { Text("×") }
+                    }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    error = ""
+                    hint = ""
+                    try {
+                        val changes = mutableListOf<StyleChangeInput>()
+                        for (section in SpeechStyle.SECTIONS) {
+                            val oldById = original.lines(section).associateBy { it.id }
+                            val current = draft.lines(section)
+                            val currentIds = current.map { it.id }.toSet()
+                            for (line in current) {
+                                val body = line.text.trim()
+                                if (body.isEmpty()) {
+                                    if (line.id in oldById) {
+                                        changes += StyleChangeInput("remove", section, targetId = line.id)
+                                    }
+                                    continue
+                                }
+                                if (line.id.startsWith("new-")) {
+                                    changes += StyleChangeInput("add", section, lesson = body)
+                                } else {
+                                    val old = oldById[line.id]
+                                    if (old != null && old.text != body) {
+                                        changes += StyleChangeInput(
+                                            "update",
+                                            section,
+                                            targetId = line.id,
+                                            lesson = body,
+                                        )
+                                    }
+                                }
+                            }
+                            for (old in original.lines(section)) {
+                                if (old.id !in currentIds) {
+                                    changes += StyleChangeInput("remove", section, targetId = old.id)
+                                }
+                            }
+                        }
+                        if (changes.isEmpty()) {
+                            hint = "没有改动"
+                        } else {
+                            changes.chunked(6).forEach { part ->
+                                repository.applyStyleChanges(
+                                    friendId,
+                                    part,
+                                    summary = "手动编辑说话方式档案",
+                                )
+                            }
+                            reload()
+                            hint = "说话方式档案已保存"
+                        }
+                    } catch (failure: Exception) {
+                        error = failure.message ?: "保存说话方式失败"
+                    } finally {
+                        busy = false
+                    }
+                },
+            ) { Text(if (busy) "处理中…" else "保存修改") }
+            TextButton(onClick = { showEvents = !showEvents }) { Text("学习记录（${events.size}）") }
+            if (confirmReset) {
+                TextButton(onClick = {
+                    busy = true
+                    error = ""
+                    try {
+                        repository.resetStyle(friendId)
+                        confirmReset = false
+                        reload()
+                        hint = "档案已清空；人格和表达样本没有动"
+                    } catch (failure: Exception) {
+                        error = failure.message ?: "清空档案失败"
+                    } finally {
+                        busy = false
+                    }
+                }) { Text("确定清空", color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = { confirmReset = false }) { Text("取消") }
+            } else {
+                TextButton(onClick = { confirmReset = true }) { Text("清空档案") }
+            }
+        }
+        if (showEvents) {
+            events.forEach { event ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(8.dp)) {
+                        Text(
+                            "${styleEventLabel(event.eventType)} · v${event.beforeVersion} → v${event.afterVersion}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(styleEventSummary(event), style = MaterialTheme.typography.bodySmall)
+                        if (event.userText.isNotBlank()) {
+                            Text(
+                                "你当时说：${event.userText}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = {
+                            busy = true
+                            error = ""
+                            try {
+                                repository.rollbackStyle(friendId, event.id)
+                                reload()
+                                hint = "已回到这次修改之前"
+                            } catch (failure: Exception) {
+                                error = failure.message ?: "回滚失败"
+                            } finally {
+                                busy = false
+                            }
+                        }) { Text("回到这次之前") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun styleEventLabel(eventType: String): String = when (eventType) {
+    "manual" -> "手动编辑"
+    "reset" -> "清空档案"
+    "rollback" -> "回滚"
+    "fallback" -> "保守兜底"
+    else -> "她学到一条"
+}
+
+private fun styleEventSummary(event: StyleEvent): String {
+    if (event.summary.isNotBlank()) return event.summary
+    return runCatching {
+        val items = JSONArray(event.changesJson)
+        (0 until items.length()).mapNotNull { index ->
+            val item = items.optJSONObject(index) ?: return@mapNotNull null
+            val section = item.optString("section")
+            val lesson = item.optString("lesson")
+            if (lesson.isNotBlank()) "${SpeechStyle.LABELS[section] ?: section}：$lesson" else section
+        }.joinToString("；")
+    }.getOrDefault("").ifBlank { "一次修改" }
+}
+
+@Composable
+private fun ExpressionSamplesEditor(repository: YumeRepository, friendId: String) {
+    var samples by remember(friendId) { mutableStateOf(repository.expressionSamples(friendId)) }
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            "写她平时真实会说的话（每行一段，最多 16 条注入）；只学语气，不改人格。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            text,
+            { text = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("真实口语样本") },
+            minLines = 3,
+        )
+        Button(
+            enabled = text.isNotBlank(),
+            onClick = {
+                error = ""
+                try {
+                    text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+                        repository.addExpressionSample(friendId, it)
+                    }
+                    text = ""
+                    samples = repository.expressionSamples(friendId)
+                } catch (failure: Exception) {
+                    error = failure.message ?: "添加表达样本失败"
+                }
+            },
+        ) { Text("添加样本") }
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+        samples.forEach { sample ->
+            Row(verticalAlignment = Alignment.Top) {
+                Text(sample.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = {
+                    try {
+                        repository.deleteExpressionSample(sample.id)
+                        samples = repository.expressionSamples(friendId)
+                    } catch (failure: Exception) {
+                        error = failure.message ?: "删除表达样本失败"
+                    }
+                }) { Text("删除") }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PersonaPanel(
     repository: YumeRepository,
     friend: Friend,
@@ -1670,6 +1967,8 @@ private fun PersonaPanel(
     var name by remember { mutableStateOf(friend.name) }
     var personality by remember { mutableStateOf(friend.personality) }
     var instructions by remember { mutableStateOf(friend.customInstructions) }
+    var customTemperature by remember(friend.id) { mutableStateOf(friend.temperature != null) }
+    var temperature by remember(friend.id) { mutableStateOf(friend.temperature ?: 0.7) }
     var avatarId by remember(friend.id) { mutableStateOf(friend.avatarAssetId) }
     val visualPacks = remember(friend.id) { repository.visualPacks() }
     var visualMode by remember(friend.id) {
@@ -1702,9 +2001,47 @@ private fun PersonaPanel(
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("名字") })
         Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "身份背景 / 性格 / 说话习惯 / 对对方的态度 / 示例对话",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = { personality = PERSONALITY_TEMPLATE }) { Text("填入模板") }
+        }
         OutlinedTextField(personality, { personality = it }, Modifier.fillMaxWidth(), label = { Text("人格") }, minLines = 5)
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(instructions, { instructions = it }, Modifier.fillMaxWidth(), label = { Text("补充要求") }, minLines = 3)
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("跟随默认温度 0.7", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            Switch(
+                checked = !customTemperature,
+                onCheckedChange = {
+                    customTemperature = !it
+                    if (!customTemperature) temperature = 0.7
+                },
+            )
+        }
+        if (customTemperature) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("温度", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = temperature.toFloat(),
+                    onValueChange = { temperature = it.toDouble() },
+                    valueRange = 0f..1.5f,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                )
+                Text("%.1f".format(temperature), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("说话方式", style = MaterialTheme.typography.titleMedium)
+        StyleEditor(repository, friend.id)
+        Spacer(Modifier.height(12.dp))
+        Text("表达样本", style = MaterialTheme.typography.titleMedium)
+        ExpressionSamplesEditor(repository, friend.id)
         Spacer(Modifier.height(12.dp))
         Text("呈现", style = MaterialTheme.typography.titleMedium)
         visualPacks.forEach { pack ->
@@ -1784,7 +2121,13 @@ private fun PersonaPanel(
             enabled = name.isNotBlank(),
             onClick = {
                 scope.launch {
-                    repository.updateFriend(friend, name.trim(), personality, instructions)
+                    repository.updateFriend(
+                        friend,
+                        name.trim(),
+                        personality,
+                        instructions,
+                        if (customTemperature) temperature else null,
+                    )
                     repository.bindVoice(friend.id, voiceId, voiceReplyEnabled)
                     onSaved()
                 }

@@ -16,6 +16,8 @@ from starlette.requests import Request
 
 from yumefriend import embedding, episodes, memory_catchup, memory_reflection
 from yumefriend import memory as memory_service
+from yumefriend import style as style_service
+from yumefriend.chat import build_prompt, load_tool_specs
 from yumefriend.context import load_prompt_context
 from yumefriend.core import CoreClient
 from yumefriend.life import pause_life, read_life, resume_life
@@ -857,3 +859,93 @@ def test_duplicate_timestamp_messages_are_paged_once_and_kept_in_order(host):
         finally:
             await core.close()
     asyncio.run(verify())
+
+
+def test_style_profile_changes_merge_rollback_reset(host):
+    _, _, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        try:
+            specs = await load_tool_specs(core)
+            assert any(spec["function"]["name"] == "reflect_speech" for spec in specs)
+            first = await style_service.apply_changes(
+                core,
+                "f",
+                [
+                    {"action": "add", "section": "length", "lesson": "日常回复短一点，不要写小作文"},
+                    {"action": "add", "section": "tone", "lesson": "语气自然，像朋友聊天"},
+                ],
+                summary="手动编辑",
+                event_type="manual",
+            )
+            assert first["version"] == 1
+            second = await style_service.apply_changes(
+                core,
+                "f",
+                [
+                    {
+                        "action": "add",
+                        "section": "length",
+                        "lesson": "日常回复短一点，不要写小作文。",
+                    }
+                ],
+                event_type="reflect",
+            )
+            assert second["applied"][0]["action"] == "reinforced"
+            assert second["applied"][0]["hits"] == 2
+            profile = await style_service.get_profile(core, "f")
+            assert len(profile["sections"]["length"]) == 1
+            assert profile["version"] == 2
+            rolled = await style_service.rollback_event(core, "f", second["event_id"])
+            assert rolled["version"] == 3
+            restored = await style_service.get_profile(core, "f")
+            assert restored["sections"]["length"][0]["hits"] == 1
+            events = await style_service.list_events(core, "f")
+            assert [item["event_type"] for item in events[:3]] == ["rollback", "reflect", "manual"]
+            reset = await style_service.reset_profile(core, "f")
+            assert reset["version"] == 4
+            assert all(not rows for rows in (await style_service.get_profile(core, "f"))["sections"].values())
+            assert style_service.looks_like_explicit_feedback("你说话太像AI了，也太长")
+            assert not style_service.looks_like_explicit_feedback("这个视频太长")
+        finally:
+            await core.close()
+
+    asyncio.run(verify())
+
+
+def test_prompt_keeps_persona_priority_samples_style_and_final_anchor():
+    from yumefriend.context import PromptContext
+
+    context = PromptContext(
+        memories="- [pinned] 用户不吃香菜",
+        expression="- 今天也辛苦了，先把饭吃了再说。",
+        style="## 长度\n- [abcd1234] 日常回复短一点",
+    )
+    friend = {
+        "name": "小Y",
+        "personality": "人格正文：嘴硬心软，说话短。",
+        "custom_instructions": "说话习惯：叫她小Y，不用客服腔。",
+        "avatar_description": "短发，常穿深色外套。",
+        "temperature": 0.9,
+    }
+    system = build_prompt(
+        friend,
+        [],
+        context,
+        tool_specs=[{"type": "function", "function": {"name": "reflect_speech", "description": "说话方式"}}],
+    )[0]["content"]
+    assert "永远优先于这一节" in system
+    order = [
+        "# 你是谁",
+        "# 你说话的规矩",
+        "# 你的表达样本",
+        "# 你学到的说话方式",
+        "# 你记得的事",
+        "# 后台能力",
+        "# 最后记住",
+        "# 现在",
+    ]
+    positions = [system.index(marker) for marker in order]
+    assert positions == sorted(positions)
+    assert "人设永远优先于上面那些事务性规则" in system

@@ -289,6 +289,64 @@ class AcceptanceTest {
     }
 
     @Test
+    fun personalityTemperatureSamplesAndSpeechStyleWorkTogether() = runBlocking {
+        val friend = repo.createFriend(
+            "说话方式验收",
+            "嘴硬心软，说话短",
+            "不用客服腔",
+        )
+        repo.updateFriend(friend, friend.name, friend.personality, friend.customInstructions, 0.9)
+        assertEquals(0.9, repo.friends().single { it.id == friend.id }.temperature)
+
+        repo.addExpressionSample(friend.id, "今天也辛苦了，先把饭吃了再说。")
+        assertEquals(1, repo.expressionSamples(friend.id).size)
+        repo.deleteExpressionSample(repo.expressionSamples(friend.id).single().id)
+        assertTrue(repo.expressionSamples(friend.id).isEmpty())
+
+        val first = repo.applyStyleChanges(
+            friend.id,
+            listOf(
+                StyleChangeInput("add", "length", lesson = "日常回复短一点，不要写小作文"),
+                StyleChangeInput("add", "tone", lesson = "语气自然，像朋友聊天"),
+            ),
+            summary = "手动编辑",
+        )
+        assertEquals(1, first.version)
+        val second = repo.applyStyleChanges(
+            friend.id,
+            listOf(
+                StyleChangeInput(
+                    "add",
+                    "length",
+                    lesson = "日常回复短一点，不要写小作文。",
+                ),
+            ),
+            summary = "补充反馈",
+        )
+        assertEquals(1, second.lines("length").size)
+        assertEquals(2, second.lines("length").single().hits)
+        val latestEvent = repo.styleEvents(friend.id).first()
+        assertTrue(latestEvent.changesJson.contains("reinforced"))
+        val rolled = repo.rollbackStyle(friend.id, latestEvent.id)
+        assertEquals(1, rolled.lines("length").single().hits)
+        val fallback = SpeechStyle.fallbackChanges("你说话太像AI了，也太长")
+        assertTrue(fallback.isNotEmpty())
+        repo.applyStyleChanges(
+            friend.id,
+            fallback,
+            "按用户反馈修正说话方式",
+            "fallback",
+            "你说话太像AI了，也太长",
+            null,
+            "fallback",
+        )
+        assertTrue(repo.styleEvents(friend.id).any { it.eventType == "fallback" })
+        val reset = repo.resetStyle(friend.id)
+        assertTrue(SpeechStyle.SECTIONS.all { reset.lines(it).isEmpty() })
+        assertTrue(SpeechStyle.SPEECH_STYLE_BLOCK.contains("永远优先于这一节"))
+    }
+
+    @Test
     fun memoryCatchupUsesWatermarkAndWritesThroughMemoryRules() = runBlocking {
         val friend = repo.createFriend("记忆补漏", "", "")
         var calls = 0

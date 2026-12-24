@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from yumefriend import embedding
 from yumefriend import memory as memory_service
+from yumefriend import style as style_service
 from yumefriend.core import CoreClient
 
 router = APIRouter(prefix="/api/v1")
@@ -80,8 +81,13 @@ class ExpressionDraft(BaseModel):
     source: str = "user"
 
 
-class StyleDraft(BaseModel):
-    profile_json: str
+class StyleChangesDraft(BaseModel):
+    changes: list[dict[str, Any]]
+    summary: str | None = None
+
+
+class StyleRollbackDraft(BaseModel):
+    event_id: str | None = None
 
 
 def core(request: Request) -> CoreClient:
@@ -492,121 +498,64 @@ async def delete_sample(request: Request, sample_id: str) -> Response:
     return Response(status_code=204)
 
 
-async def read_style(client: CoreClient, friend_id: str) -> dict[str, Any]:
-    result = await client.read(
-        "expression",
-        "style_profiles",
-        filter={"friend_id": friend_id},
-        limit=1,
-    )
-    if result.get("items"):
-        return result["items"][0]
-    return {
-        "friend_id": friend_id,
-        "profile_json": "",
-        "version": 0,
-    }
-
-
 @router.get("/friends/{friend_id}/style")
 async def get_style(request: Request, friend_id: str) -> dict[str, Any]:
-    return await read_style(core(request), friend_id)
+    profile = await style_service.get_profile(core(request), friend_id)
+    return {
+        "friend_id": friend_id,
+        "version": profile["version"],
+        "profile": profile,
+        "profile_json": json.dumps(profile, ensure_ascii=False, separators=(",", ":")),
+        "labels": style_service.SECTION_LABELS,
+        "limits": style_service.SECTION_LIMITS,
+    }
 
 
-@router.put("/friends/{friend_id}/style")
-async def put_style(
+@router.post("/friends/{friend_id}/style/changes")
+async def post_style_changes(
     request: Request,
     friend_id: str,
-    draft: StyleDraft,
+    draft: StyleChangesDraft,
 ) -> dict[str, Any]:
-    client = core(request)
-    before = await read_style(client, friend_id)
-    version = int(before.get("version", 0)) + 1
-    data = {
-        "friend_id": friend_id,
-        "profile_json": draft.profile_json,
-        "version": version,
-    }
-    op = "update" if before.get("version", 0) else "create"
-    result = await client.write("expression", "style_profiles", op, data)
-    after = result["record"]
-    await client.write(
-        "expression",
-        "style_events",
-        "create",
-        {
-            "friend_id": friend_id,
-            "event_type": "update",
-            "summary": "手动更新说话方式",
-            "before_version": int(before.get("version", 0)),
-            "after_version": version,
-            "before_profile_json": before.get("profile_json", ""),
-            "after_profile_json": draft.profile_json,
-        },
-    )
-    return after
+    try:
+        return await style_service.apply_changes(
+            core(request),
+            friend_id,
+            draft.changes,
+            summary=draft.summary or "手动编辑说话方式档案",
+            event_type="manual",
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @router.get("/friends/{friend_id}/style/events")
 async def style_events(request: Request, friend_id: str) -> dict[str, Any]:
-    result = await core(request).read_all(
-        "expression",
-        "style_events",
-        filter={"friend_id": friend_id},
-        limit=200,
-    )
-    items = sorted(result.get("items", []), key=lambda item: item.get("created_at", ""), reverse=True)
+    items = await style_service.list_events(core(request), friend_id, limit=200)
+    for item in items:
+        try:
+            item["changes"] = json.loads(item.get("changes_json") or "[]")
+        except json.JSONDecodeError:
+            item["changes"] = []
     return {"items": items, "next_cursor": None}
 
 
 @router.post("/friends/{friend_id}/style/rollback")
-async def rollback_style(request: Request, friend_id: str) -> dict[str, Any]:
-    client = core(request)
-    before = await read_style(client, friend_id)
-    events = await client.read_all(
-        "expression",
-        "style_events",
-        filter={"friend_id": friend_id},
-        limit=200,
-    )
-    target = next(
-        (
-            item
-            for item in sorted(
-                events.get("items", []),
-                key=lambda item: item.get("created_at", ""),
-                reverse=True,
-            )
-            if item.get("before_profile_json")
-        ),
-        None,
-    )
-    if target is None:
-        raise HTTPException(status_code=400, detail="没有可回滚的版本")
-    version = int(before.get("version", 0)) + 1
-    result = await client.write(
-        "expression",
-        "style_profiles",
-        "update",
-        {
-            "friend_id": friend_id,
-            "profile_json": target["before_profile_json"],
-            "version": version,
-        },
-    )
-    after = result["record"]
-    await client.write(
-        "expression",
-        "style_events",
-        "create",
-        {
-            "friend_id": friend_id,
-            "event_type": "rollback",
-            "summary": "回滚说话方式",
-            "before_version": int(before.get("version", 0)),
-            "after_version": version,
-            "before_profile_json": before.get("profile_json", ""),
-            "after_profile_json": target["before_profile_json"],
-        },
-    )
-    return after
+async def rollback_style(
+    request: Request,
+    friend_id: str,
+    draft: StyleRollbackDraft | None = None,
+) -> dict[str, Any]:
+    try:
+        return await style_service.rollback_event(
+            core(request),
+            friend_id,
+            draft.event_id if draft else None,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@router.delete("/friends/{friend_id}/style")
+async def reset_style(request: Request, friend_id: str) -> dict[str, Any]:
+    return await style_service.reset_profile(core(request), friend_id)

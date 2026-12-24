@@ -61,6 +61,7 @@ data class Friend(
     val visualMode: String = "none",
     val visualPackId: String? = null,
     val lastMessagePreview: String = "",
+    val temperature: Double? = null,
 )
 
 data class Message(
@@ -126,6 +127,14 @@ data class EpisodeNotes(
     val episodes: String = "",
     val understanding: String = "",
     val uncertain: String = "",
+)
+
+data class ExpressionSample(
+    val id: String,
+    val friendId: String,
+    val kind: String,
+    val text: String,
+    val situation: String,
 )
 
 data class Schedule(
@@ -246,6 +255,7 @@ class YumeRepository(
         createdAt = item.str("created_at"),
         visualMode = item.str("visual_mode").ifBlank { "none" },
         visualPackId = item.str("visual_pack_id").ifBlank { null },
+        temperature = item["temperature"]?.jsonPrimitive?.doubleOrNull,
     )
 
     fun friendListChanges() = core.events(core.eventHistory().lastOrNull()?.id).filter {
@@ -301,7 +311,13 @@ class YumeRepository(
         return Friend("", "", "", "", null, null, false, true, "").fromJson(record)
     }
 
-    fun updateFriend(friend: Friend, name: String, personality: String, instructions: String) {
+    fun updateFriend(
+        friend: Friend,
+        name: String,
+        personality: String,
+        instructions: String,
+        temperature: Double? = friend.temperature,
+    ) {
         write(
             "friend",
             "friends",
@@ -311,6 +327,7 @@ class YumeRepository(
                 put("name", text(name))
                 put("personality", text(personality))
                 put("custom_instructions", text(instructions))
+                put("temperature", temperature?.let(::number) ?: JsonNull)
             },
         )
     }
@@ -976,6 +993,224 @@ class YumeRepository(
         )
     }
 
+    fun expressionSamples(friendId: String, kind: String = "voice"): List<ExpressionSample> = read(
+        "expression",
+        "expression_samples",
+        mapOf("friend_id" to text(friendId), "kind" to text(kind)),
+        500,
+    ).sortedBy { it.str("created_at") }.map {
+        ExpressionSample(
+            id = it.str("id"),
+            friendId = it.str("friend_id"),
+            kind = it.str("kind"),
+            text = it.str("text"),
+            situation = it.str("situation"),
+        )
+    }
+
+    fun addExpressionSample(friendId: String, text: String, kind: String = "voice") {
+        val body = text.trim()
+        require(body.isNotEmpty()) { "表达样本不能为空" }
+        write(
+            "expression",
+            "expression_samples",
+            WriteOp.CREATE,
+            buildJsonObject {
+                put("id", text(UUID.randomUUID().toString()))
+                put("friend_id", text(friendId))
+                put("kind", text(kind))
+                put("text", text(body))
+                put("situation", text(""))
+                put("score", number(1.0))
+                put("source", text("user"))
+                put("created_at", text(now()))
+                put("updated_at", text(now()))
+            },
+        )
+    }
+
+    fun deleteExpressionSample(sampleId: String) {
+        write(
+            "expression",
+            "expression_samples",
+            WriteOp.DELETE,
+            buildJsonObject { put("id", text(sampleId)) },
+        )
+    }
+
+    fun styleProfile(friendId: String): StyleProfileData {
+        val row = read(
+            "expression",
+            "style_profiles",
+            mapOf("friend_id" to text(friendId)),
+            1,
+        ).firstOrNull()
+        return if (row == null) {
+            SpeechStyle.emptyProfile()
+        } else {
+            SpeechStyle.parseProfile(row.str("profile_json"), row.int("version"))
+        }
+    }
+
+    private fun saveStyleProfile(friendId: String, profile: StyleProfileData) {
+        val exists = read(
+            "expression",
+            "style_profiles",
+            mapOf("friend_id" to text(friendId)),
+            1,
+        ).isNotEmpty()
+        val data = buildJsonObject {
+            put("friend_id", text(friendId))
+            put("profile_json", text(SpeechStyle.encodeProfile(profile)))
+            put("version", number(profile.version))
+            put("updated_at", text(now()))
+            if (!exists) put("created_at", text(now()))
+        }
+        write(
+            "expression",
+            "style_profiles",
+            if (exists) WriteOp.UPDATE else WriteOp.CREATE,
+            data,
+        )
+    }
+
+    private fun writeStyleEvent(
+        friendId: String,
+        eventType: String,
+        summary: String,
+        changesJson: String?,
+        userText: String?,
+        assistantExcerpt: String?,
+        reason: String?,
+        before: StyleProfileData,
+        after: StyleProfileData,
+    ) {
+        write(
+            "expression",
+            "style_events",
+            WriteOp.CREATE,
+            buildJsonObject {
+                put("id", text(UUID.randomUUID().toString()))
+                put("friend_id", text(friendId))
+                put("event_type", text(eventType))
+                put("summary", summary.let(::text))
+                put("changes_json", changesJson?.let(::text) ?: JsonNull)
+                put("user_text", userText?.takeIf { it.isNotBlank() }?.let(::text) ?: JsonNull)
+                put(
+                    "assistant_excerpt",
+                    assistantExcerpt?.takeIf { it.isNotBlank() }?.let(::text) ?: JsonNull,
+                )
+                put("reason", reason?.takeIf { it.isNotBlank() }?.let(::text) ?: JsonNull)
+                put("before_version", number(before.version))
+                put("after_version", number(after.version))
+                put("before_profile_json", text(SpeechStyle.encodeProfile(before)))
+                put("after_profile_json", text(SpeechStyle.encodeProfile(after)))
+                put("created_at", text(now()))
+            },
+        )
+    }
+
+    fun applyStyleChanges(
+        friendId: String,
+        changes: List<StyleChangeInput>,
+        summary: String? = null,
+        eventType: String = "manual",
+        userText: String? = null,
+        assistantExcerpt: String? = null,
+        reason: String? = null,
+    ): StyleProfileData {
+        val before = styleProfile(friendId)
+        val (after, applied) = SpeechStyle.applyChanges(before, changes)
+        saveStyleProfile(friendId, after)
+        val changesJson = JSONArray().apply {
+            applied.forEach { item ->
+                put(
+                    JSONObject()
+                        .put("action", item.action)
+                        .put("section", item.section)
+                        .put("line_id", item.lineId)
+                        .put("lesson", item.lesson)
+                        .put("hits", item.hits),
+                )
+            }
+        }.toString()
+        writeStyleEvent(
+            friendId,
+            eventType,
+            summary ?: "修改说话方式档案",
+            changesJson,
+            userText,
+            assistantExcerpt,
+            reason,
+            before,
+            after,
+        )
+        return after
+    }
+
+    fun styleEvents(friendId: String): List<StyleEvent> = read(
+        "expression",
+        "style_events",
+        mapOf("friend_id" to text(friendId)),
+        500,
+    ).sortedByDescending { it.str("created_at") }.map {
+        StyleEvent(
+            id = it.str("id"),
+            eventType = it.str("event_type"),
+            summary = it.str("summary"),
+            changesJson = it.str("changes_json"),
+            userText = it.str("user_text"),
+            beforeVersion = it.int("before_version"),
+            afterVersion = it.int("after_version"),
+            beforeProfileJson = it.str("before_profile_json"),
+            afterProfileJson = it.str("after_profile_json"),
+            createdAt = it.str("created_at"),
+        )
+    }
+
+    fun rollbackStyle(friendId: String, eventId: String? = null): StyleProfileData {
+        val events = styleEvents(friendId)
+        val source = if (eventId.isNullOrBlank()) {
+            events.firstOrNull { it.beforeProfileJson.isNotBlank() }
+        } else {
+            events.firstOrNull { it.id == eventId }
+        } ?: error("找不到这条学习记录")
+        val before = styleProfile(friendId)
+        val parsed = SpeechStyle.parseProfile(source.beforeProfileJson, 0)
+        val after = StyleProfileData(before.version + 1, parsed.sections)
+        saveStyleProfile(friendId, after)
+        writeStyleEvent(
+            friendId,
+            "rollback",
+            "撤销学习事件 ${source.id}",
+            null,
+            null,
+            null,
+            "rollback:${source.id}",
+            before,
+            after,
+        )
+        return after
+    }
+
+    fun resetStyle(friendId: String): StyleProfileData {
+        val before = styleProfile(friendId)
+        val after = SpeechStyle.emptyProfile(before.version + 1)
+        saveStyleProfile(friendId, after)
+        writeStyleEvent(
+            friendId,
+            "reset",
+            "清空说话方式档案",
+            null,
+            null,
+            null,
+            null,
+            before,
+            after,
+        )
+        return after
+    }
+
     private fun memoryEvent(
         friendId: String,
         memoryId: String,
@@ -1511,14 +1746,26 @@ class YumeRepository(
             } else {
                 EpisodeNotes()
             }
+            val expressionText = expressionSamples(friend.id).take(16)
+                .joinToString("\n") { "- ${it.text}" }
+            val styleNote = SpeechStyle.promptNote(styleProfile(friend.id))
             val history = messages(friend.id)
                 .filter { it.id != assistantId && it.content.isNotBlank() }
                 .takeLast(20)
             val messages = mutableListOf<Pair<String, String>>()
             messages += "system" to buildString {
-                append("你是「${friend.name}」。\n")
+                append("你是「${friend.name}」。\n\n# 你是谁\n")
                 append(friend.personality)
-                if (friend.customInstructions.isNotBlank()) append("\n${friend.customInstructions}")
+                if (friend.customInstructions.isNotBlank()) {
+                    append("\n\n# 你的说话习惯\n${friend.customInstructions}")
+                }
+                append("\n\n# 你说话的规矩\n${SpeechStyle.SPEECH_STYLE_BLOCK}")
+                if (expressionText.isNotBlank()) {
+                    append("\n\n# 你的表达样本\n$expressionText")
+                }
+                if (styleNote.isNotBlank()) {
+                    append("\n\n# 你学到的说话方式\n$styleNote")
+                }
                 if (memoryText.isNotBlank()) append("\n\n你记得的事：\n$memoryText")
                 if (featureEnabled("feature_memory_enabled")) {
                     append("\n\n记忆规矩：\n${MemoryEngine.LAYER_DECISION_RULES}\n\n${MemoryEngine.LAYER_EDIT_RULES}")
@@ -1527,9 +1774,18 @@ class YumeRepository(
                 if (notes.episodes.isNotBlank()) append("\n\n你们之间：\n${notes.episodes}")
                 if (notes.understanding.isNotBlank()) append("\n\n你目前对他的理解：\n${notes.understanding}")
                 if (notes.uncertain.isNotBlank()) append("\n\n你还不确定的事：\n${notes.uncertain}")
+                append(
+                    "\n\n# 最后记住\n你就是「${friend.name}」—— 不是通用助手，也不是一个「什么都能配合」的工具。" +
+                        "\n用你自己的性格、你自己的口气说话；人设永远优先于上面那些事务性规则。",
+                )
             }
             history.forEach { messages += it.role to it.content }
-            val reply = openAi.streamChat(config, messages, onDelta = onDelta)
+            val reply = openAi.streamChat(
+                config,
+                messages,
+                temperature = friend.temperature ?: 0.7,
+                onDelta = onDelta,
+            )
             updateMessage(assistantId, reply, "completed")
             emit(ChatEvent.End(messageById(assistantId)!!))
             if (featureEnabled("feature_memory_enabled")) {
@@ -1861,8 +2117,24 @@ class YumeRepository(
 
     private val streamingDrafts = mutableMapOf<String, String>()
 
+    private fun applySpeechFeedbackFallback(friendId: String, text: String) {
+        val changes = SpeechStyle.fallbackChanges(text)
+        if (changes.isEmpty()) return
+        runCatching {
+            applyStyleChanges(
+                friendId,
+                changes,
+                summary = "按用户反馈修正说话方式",
+                eventType = "fallback",
+                userText = text,
+                reason = "fallback",
+            )
+        }
+    }
+
     fun sendMessageStream(friend: Friend, text: String): Flow<ChatEvent> = flow {
         createMessage(friend.id, "user", text)
+        applySpeechFeedbackFallback(friend.id, text)
         val assistant = createMessage(friend.id, "assistant", "", "streaming")
         streamingDrafts[assistant.id] = ""
         emit(ChatEvent.Start(assistant))
