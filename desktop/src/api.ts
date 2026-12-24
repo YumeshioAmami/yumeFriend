@@ -212,7 +212,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!response.ok) {
-    throw new Error(await response.text());
+    let message = await response.text();
+    try {
+      const detail = (JSON.parse(message) as { detail?: unknown }).detail;
+      if (typeof detail === "string") message = detail;
+    } catch {
+      // keep raw response text
+    }
+    throw new Error(message);
   }
   if (response.status === 204) {
     return undefined as T;
@@ -570,6 +577,17 @@ export function patchFriend(
   return request(`/friends/${friendId}`, {
     method: "PATCH",
     body: JSON.stringify(data),
+  });
+}
+
+export function polishPersona(
+  friendId: string,
+  name: string,
+  draft: string,
+): Promise<{ personality: string }> {
+  return request(`/friends/${friendId}/persona/polish`, {
+    method: "POST",
+    body: JSON.stringify({ name, draft }),
   });
 }
 

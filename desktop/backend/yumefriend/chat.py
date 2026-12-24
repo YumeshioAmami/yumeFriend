@@ -77,6 +77,34 @@ SPEECH_FEEDBACK_REMINDER = (
     "记录后再用一句自然的话回应；不要只口头答应，也不要写长篇自我反省。"
 )
 
+PERSONA_POLISH_SYSTEM = """你是人格设定整理助手。用户会给你一个朋友的名字和一段随手写的设定草稿。
+把草稿润色并补全成可以直接使用的朋友人格正文。只输出人格正文，不要解释，不要代码块，不要写标题说明。
+必须严格使用下面五个小节标题，顺序不变，标题前保留 #：
+# 身份背景
+# 性格
+# 说话习惯
+# 你对对方的态度
+# 示例对话
+
+要求：
+- 保留草稿中已有的名字、身份、性格、关系、称呼和禁忌，不擅自改写或删除。
+- 草稿没写但需要成文的部分，按已有方向合理补全，让五块内容具体、连贯、像同一个真实的人。
+- 人格正文 500～1500 字，总计不超过 2000 字。
+- 性格和对对方的态度写具体行为，不堆形容词。
+- 说话习惯写称呼、句子长短、口头禅、表情或动作习惯。
+- 示例对话写 3～5 轮，每轮用“对方：”和“你：”，体现这个朋友自己的口气、判断和反应，不要写成客服或通用助手。
+- 只写这个具体朋友的人格设定，不写系统规则、功能、模式或元说明。"""
+
+
+def persona_polish_messages(name: str, draft: str) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": PERSONA_POLISH_SYSTEM},
+        {
+            "role": "user",
+            "content": f"朋友名字：{name.strip() or '这个朋友'}\n\n用户草稿：\n{draft.strip()}",
+        },
+    ]
+
 
 @dataclass
 class ModelConfig:
@@ -253,6 +281,19 @@ async def load_model_config(core: CoreClient) -> ModelConfig | None:
     if not api_key or not model:
         return None
     return ModelConfig(base_url=base_url, api_key=api_key, model=model)
+
+
+async def polish_persona_text(config: ModelConfig, name: str, draft: str) -> str:
+    client = AsyncOpenAI(base_url=config.base_url or None, api_key=config.api_key)
+    try:
+        response = await client.chat.completions.create(
+            model=config.model,
+            messages=persona_polish_messages(name, draft),
+            temperature=0.6,
+        )
+    finally:
+        await client.close()
+    return (response.choices[0].message.content or "").strip()
 
 
 async def load_tool_specs(core: CoreClient) -> list[dict[str, Any]]:

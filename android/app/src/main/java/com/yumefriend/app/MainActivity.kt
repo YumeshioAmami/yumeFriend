@@ -1983,6 +1983,8 @@ private fun PersonaPanel(
     var voiceReplyEnabled by remember(friend.id) { mutableStateOf(friend.voiceReplyEnabled) }
     var voiceMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var polishing by remember(friend.id) { mutableStateOf(false) }
+    var polishError by remember(friend.id) { mutableStateOf("") }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -2002,16 +2004,53 @@ private fun PersonaPanel(
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("名字") })
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.fillMaxWidth()) {
             Text(
                 "身份背景 / 性格 / 说话习惯 / 对对方的态度 / 示例对话",
-                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            TextButton(onClick = { personality = PERSONALITY_TEMPLATE }) { Text("填入模板") }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    enabled = !polishing && personality.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            polishing = true
+                            polishError = ""
+                            try {
+                                personality = repository.polishPersona(name.trim(), personality)
+                            } catch (failure: Exception) {
+                                polishError = failure.message ?: "AI 润色失败"
+                            } finally {
+                                polishing = false
+                            }
+                        }
+                    },
+                ) { Text(if (polishing) "AI 润色中…" else "AI 润色") }
+                TextButton(onClick = { personality = PERSONALITY_TEMPLATE }) { Text("填入模板") }
+            }
         }
-        OutlinedTextField(personality, { personality = it }, Modifier.fillMaxWidth(), label = { Text("人格") }, minLines = 5)
+        OutlinedTextField(
+            personality,
+            { personality = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("人格") },
+            placeholder = { Text("先随手写几句：她是谁、什么性格、怎么说话……") },
+            enabled = !polishing,
+            minLines = 5,
+        )
+        Text(
+            "写一点设定后可点“AI 润色”补成标准五块；结果只填入编辑框，点“保存人格”后才会写入。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (polishError.isNotBlank()) {
+            Text(polishError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(instructions, { instructions = it }, Modifier.fillMaxWidth(), label = { Text("补充要求") }, minLines = 3)
         Spacer(Modifier.height(8.dp))

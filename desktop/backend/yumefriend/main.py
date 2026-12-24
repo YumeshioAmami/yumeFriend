@@ -27,6 +27,7 @@ from yumefriend.chat import (
     classify_message_moods,
     generate_reply,
     load_model_config,
+    polish_persona_text,
 )
 from yumefriend.context import load_prompt_context
 from yumefriend.core import CoreClient
@@ -56,6 +57,11 @@ class MessageDraft(BaseModel):
     content: str
     asset_ids: list[str] = []
     reply: bool = True
+
+
+class PersonaPolishDraft(BaseModel):
+    name: str = ""
+    draft: str
 
 
 class SettingWrite(BaseModel):
@@ -514,6 +520,33 @@ async def patch_friend(
         {"id": friend_id, **patch},
     )
     return updated["record"]
+
+
+@app.post("/api/v1/friends/{friend_id}/persona/polish")
+async def polish_friend_persona(
+    request: Request,
+    friend_id: str,
+    draft: PersonaPolishDraft,
+) -> dict[str, str]:
+    core = get_core(request)
+    result = await core.read("friend", "friends", filter={"id": friend_id}, limit=1)
+    if not result.get("items"):
+        raise HTTPException(status_code=404, detail="friend not found")
+    text = draft.draft.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="先写一点人物设定，AI 再帮你补全")
+    config = await load_model_config(core)
+    if config is None:
+        raise HTTPException(status_code=400, detail="请先在设置里填写模型")
+    friend_name = draft.name.strip() or str(result["items"][0].get("name") or "")
+    try:
+        personality = await polish_persona_text(config, friend_name, text)
+    except Exception as error:
+        logger.warning("人格润色失败：{}", error)
+        raise HTTPException(status_code=502, detail="AI 润色失败，请检查模型配置后重试") from error
+    if not personality:
+        raise HTTPException(status_code=502, detail="AI 润色结果为空，请重试")
+    return {"personality": personality}
 
 
 async def delete_friend_records(core: CoreClient, friend_id: str) -> None:

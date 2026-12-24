@@ -348,6 +348,17 @@ class YumeRepository(
         )
     }
 
+    suspend fun polishPersona(name: String, draft: String): String {
+        require(draft.isNotBlank()) { "先写一点人物设定，AI 再帮你补全" }
+        val config = llmConfig() ?: error("请先在设置里填写模型")
+        val reply = openAi.complete(
+            config,
+            PersonaPolish.messages(name.trim(), draft),
+            temperature = 0.6,
+        )
+        return reply.trim().ifBlank { error("AI 润色结果为空，请重试") }
+    }
+
     fun updateFriendVisual(friendId: String, mode: String, packId: String) {
         write(
             "friend",

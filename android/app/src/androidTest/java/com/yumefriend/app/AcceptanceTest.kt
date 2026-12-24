@@ -441,6 +441,48 @@ class AcceptanceTest {
     }
 
     @Test
+    fun personaPolishUsesModelWithoutSavingDraft() = runBlocking {
+        val friend = repo.createFriend("NAME_SENTINEL", "ORIGINAL_PERSONA", "")
+        val seenUser = AtomicReference("")
+        val server = object : NanoHTTPD(0) {
+            override fun serve(session: IHTTPSession): Response {
+                val files = HashMap<String, String>()
+                session.parseBody(files)
+                val body = JSONObject(files.getValue("postData"))
+                val messages = body.getJSONArray("messages")
+                seenUser.set(messages.getJSONObject(1).getString("content"))
+                return newFixedLengthResponse(
+                    """{"choices":[{"message":{"content":"POLISHED_PERSONA"}}]}""",
+                )
+            }
+        }
+        server.start()
+        try {
+            repo.putSetting("llm_base_url", "\"http://127.0.0.1:${server.listeningPort}/v1\"")
+            repo.putSetting("llm_api_key", "\"test\"")
+            repo.putSetting("llm_model", "\"test\"")
+            val polished = repo.polishPersona("NAME_SENTINEL", "DRAFT_SENTINEL")
+            assertEquals("POLISHED_PERSONA", polished)
+            assertTrue(seenUser.get().contains("NAME_SENTINEL"))
+            assertTrue(seenUser.get().contains("DRAFT_SENTINEL"))
+            listOf(
+                "# 身份背景",
+                "# 性格",
+                "# 说话习惯",
+                "# 你对对方的态度",
+                "# 示例对话",
+            ).forEach { assertTrue(PersonaPolish.SYSTEM_PROMPT.contains(it)) }
+            assertTrue(PersonaPolish.SYSTEM_PROMPT.contains("500～1500"))
+            assertEquals(
+                "ORIGINAL_PERSONA",
+                repo.friends().single { it.id == friend.id }.personality,
+            )
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
     fun memoryCatchupUsesWatermarkAndWritesThroughMemoryRules() = runBlocking {
         val friend = repo.createFriend("记忆补漏", "", "")
         var calls = 0

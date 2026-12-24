@@ -12,8 +12,10 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
+import yumefriend.chat as chat_module
 from yumefriend import embedding, episodes, memory_catchup, memory_reflection
 from yumefriend import memory as memory_service
 from yumefriend import style as style_service
@@ -24,11 +26,13 @@ from yumefriend.life import pause_life, read_life, resume_life
 from yumefriend.life_engine import life_is_paused, life_step
 from yumefriend.main import (
     FriendPatch,
+    PersonaPolishDraft,
     delete_friend_records,
     friends,
     messages,
     patch_friend,
     pause_life_for_chat,
+    polish_friend_persona,
 )
 from yumefriend.tools import execute_tool
 
@@ -1031,3 +1035,94 @@ def test_prompt_keeps_persona_priority_samples_style_and_final_anchor():
         tool_specs=tool_specs,
     )
     assert plain[-1]["role"] == "user"
+
+
+def test_persona_polish_uses_model_and_does_not_save(host, monkeypatch):
+    _, _, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        try:
+            await core.write("friend", "friends", "create", {
+                "id": "persona-friend",
+                "name": "小Y",
+                "personality": "原人格",
+                "custom_instructions": "",
+            })
+            for key, value in [
+                ("llm_base_url", "http://127.0.0.1:1/v1"),
+                ("llm_api_key", "test"),
+                ("llm_model", "test-model"),
+            ]:
+                await core.write("settings", "settings", "create", {
+                    "scope": "product",
+                    "owner_id": "yumeFriend",
+                    "key": key,
+                    "value_json": json.dumps(value),
+                })
+            captured: dict[str, object] = {}
+
+            class FakeCompletions:
+                async def create(self, **kwargs):
+                    captured.update(kwargs)
+                    return SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                message=SimpleNamespace(content="# 身份背景\n测试润色")
+                            )
+                        ]
+                    )
+
+            class FakeClient:
+                def __init__(self, **_kwargs):
+                    self.chat = SimpleNamespace(completions=FakeCompletions())
+                    self.closed = False
+
+                async def close(self):
+                    self.closed = True
+
+            clients: list[FakeClient] = []
+
+            def fake_openai(**_kwargs):
+                client = FakeClient()
+                clients.append(client)
+                return client
+
+            monkeypatch.setattr(chat_module, "AsyncOpenAI", fake_openai)
+            request = Request({
+                "type": "http",
+                "app": SimpleNamespace(state=SimpleNamespace(core=core)),
+            })
+            result = await polish_friend_persona(
+                request,
+                "persona-friend",
+                PersonaPolishDraft(name="小Y", draft="嘴硬心软，爱吐槽"),
+            )
+            assert result["personality"] == "# 身份背景\n测试润色"
+            assert captured["temperature"] == 0.6
+            messages = captured["messages"]
+            assert "# 身份背景" in messages[0]["content"]
+            assert "# 性格" in messages[0]["content"]
+            assert "# 说话习惯" in messages[0]["content"]
+            assert "# 你对对方的态度" in messages[0]["content"]
+            assert "# 示例对话" in messages[0]["content"]
+            assert "500～1500" in messages[0]["content"]
+            assert "2000" in messages[0]["content"]
+            assert "小Y" in messages[1]["content"]
+            assert "嘴硬心软，爱吐槽" in messages[1]["content"]
+            assert clients[0].closed
+            saved = (await core.read(
+                "friend", "friends", filter={"id": "persona-friend"}, limit=1
+            ))["items"][0]
+            assert saved["personality"] == "原人格"
+            with pytest.raises(HTTPException) as error:
+                await polish_friend_persona(
+                    request,
+                    "persona-friend",
+                    PersonaPolishDraft(name="小Y", draft="   "),
+                )
+            assert error.value.status_code == 400
+        finally:
+            await core.close()
+
+    asyncio.run(verify())

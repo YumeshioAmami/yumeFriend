@@ -32,6 +32,7 @@ import {
   moveFile,
   patchFriend,
   pauseLife,
+  polishPersona,
   readFile,
   resumeLife,
   rollbackStyle,
@@ -1756,6 +1757,8 @@ function PersonaPanel({ friend }: { friend: Friend }) {
   );
   const [voices, setVoices] = useState<Voice[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [polishing, setPolishing] = useState(false);
+  const [polishError, setPolishError] = useState("");
 
   useEffect(() => {
     void listVoices().then((result) => setVoices(result.items));
@@ -1771,6 +1774,7 @@ function PersonaPanel({ friend }: { friend: Friend }) {
     setDescription(friend.avatar_description ?? "");
     setVoiceId(friend.voice_id ?? "");
     setVoiceReplyEnabled(friend.voice_reply_enabled === 1);
+    setPolishError("");
   }, [
     friend.id,
     friend.name,
@@ -1820,21 +1824,47 @@ function PersonaPanel({ friend }: { friend: Friend }) {
             placeholder="名字"
             onChange={(event) => setName(event.target.value)}
           />
-          <div className="flex items-center justify-between text-[11px] text-stone-500">
+          <div className="flex items-start justify-between gap-2 text-[11px] text-stone-500">
             <span>人格（身份背景 / 性格 / 说话习惯 / 对对方的态度 / 示例对话）</span>
-            <button
-              className="rounded border border-stone-300 px-2 py-0.5 text-[11px] text-stone-500"
-              onClick={() => setPersonality(PERSONALITY_TEMPLATE)}
-            >
-              填入模板
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                className="rounded border border-stone-300 px-2 py-0.5 text-[11px] text-stone-600 disabled:opacity-40"
+                disabled={polishing || !personality.trim()}
+                title="写一点设定，AI 会补成标准五块；结果只填入编辑框"
+                onClick={async () => {
+                  setPolishError("");
+                  setPolishing(true);
+                  try {
+                    const result = await polishPersona(friend.id, name, personality);
+                    setPersonality(result.personality);
+                  } catch (reason) {
+                    setPolishError(reason instanceof Error ? reason.message : String(reason));
+                  } finally {
+                    setPolishing(false);
+                  }
+                }}
+              >
+                {polishing ? "AI 润色中…" : "AI 润色"}
+              </button>
+              <button
+                className="rounded border border-stone-300 px-2 py-0.5 text-[11px] text-stone-500"
+                onClick={() => setPersonality(PERSONALITY_TEMPLATE)}
+              >
+                填入模板
+              </button>
+            </div>
           </div>
           <textarea
             className="h-48 w-full resize-y rounded border border-stone-300 px-2 py-1.5 text-sm"
             placeholder="性格、说话方式、癖好、对用户的态度……系统不会改写你写的内容"
             value={personality}
+            disabled={polishing}
             onChange={(event) => setPersonality(event.target.value)}
           />
+          <div className="text-[11px] text-stone-400">
+            写一点设定后可点“AI 润色”补成标准五块；结果只填入编辑框，点“保存人格”后才会写入。
+          </div>
+          {polishError && <div className="text-[11px] text-red-600">{polishError}</div>}
           <textarea
             className="h-20 w-full resize-none rounded border border-stone-300 px-2 py-1.5 text-sm"
             placeholder="补充要求：称呼、语气、禁忌、说话习惯"
