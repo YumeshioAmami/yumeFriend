@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
+from yumefriend import embedding
 from yumefriend import memory as memory_service
 from yumefriend.core import CoreClient
 
@@ -198,7 +199,7 @@ async def recall_memory(
     friend_id: str,
     draft: RecallRequest,
 ) -> dict[str, Any]:
-    items = await memory_service.recall(core(request), friend_id, draft.query, limit=draft.limit)
+    items = await embedding.hybrid_recall(core(request), friend_id, draft.query, limit=draft.limit)
     return {"items": items, "next_cursor": None}
 
 

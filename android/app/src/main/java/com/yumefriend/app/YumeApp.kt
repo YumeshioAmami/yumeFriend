@@ -59,7 +59,25 @@ class YumeApp : Application() {
             repository.purgeExpiredMemories()
             repository.runMemoryCatchup()
             repository.runMemoryReflection()
+            if (ensureEmbeddingAssets()) repository.runEmbeddingBackfill()
             ScheduleAlarms.refresh(this@YumeApp)
         }
+    }
+
+    fun ensureEmbeddingAssets(): Boolean {
+        val directory = File(filesDir, "embedding").apply { mkdirs() }
+        val model = File(directory, "model_int8.onnx")
+        val vocab = File(directory, "vocab.txt")
+        if (!model.isFile) {
+            assets.open("model_int8.onnx").use { input ->
+                model.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        if (!vocab.isFile) {
+            assets.open("vocab.txt").use { input ->
+                vocab.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        return EmbeddingBridge.initialize(model.absolutePath, vocab.absolutePath)
     }
 }

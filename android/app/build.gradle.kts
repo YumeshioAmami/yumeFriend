@@ -33,6 +33,7 @@ android {
     }
 
     sourceSets["main"].assets.srcDir("../../desktop/modules")
+    sourceSets["main"].assets.srcDir("../../desktop/resources/embedding")
 }
 
 dependencies {
@@ -44,6 +45,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.yume:yumeCore:0.2.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")

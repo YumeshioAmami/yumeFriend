@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from PIL import ImageGrab
 from pydantic import BaseModel
 
-from yumefriend import DATA_DIR
+from yumefriend import DATA_DIR, embedding
 from yumefriend import memory as memory_service
 from yumefriend.assets import save_asset
 from yumefriend.core import CoreClient
@@ -554,7 +554,7 @@ async def execute_tool(
     if name == "recall_memory":
         query = str(arguments.get("query") or "")
         limit = int(arguments.get("limit") or 10)
-        return {"items": await memory_service.recall(core, friend_id, query, limit=limit)}, []
+        return {"items": await embedding.hybrid_recall(core, friend_id, query, limit=limit)}, []
     if name == "update_memory":
         record = await memory_service.update(
             core,

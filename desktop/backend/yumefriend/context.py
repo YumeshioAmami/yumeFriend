@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from yumefriend import episodes
+from yumefriend import embedding, episodes
 from yumefriend import memory as memory_service
 from yumefriend.core import CoreClient
 from yumefriend.study_summary import linked_summary_memories
@@ -80,10 +80,11 @@ async def load_prompt_context(
     )
 
     linked = await linked_summary_memories(core, friend_id)
+    vector_hits = await embedding.vector_hits(core, friend_id, query) if query else []
     selected = memory_service.select_memories(
         memories.get("items", []),
         focus_text=query or None,
-        extra_memories=linked,
+        extra_memories=[*linked, *vector_hits],
     )
     memory_lines = [memory_service.format_memory_line(item) for item in selected]
     episode_sections = await episodes.prompt_sections(core, friend_id)

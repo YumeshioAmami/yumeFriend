@@ -174,6 +174,7 @@ object MemoryEngine {
         memories: List<Memory>,
         focusText: String? = null,
         now: Instant = Instant.now(),
+        extraMemories: List<Memory> = emptyList(),
     ): List<Memory> {
         fun ranked(layer: String, limit: Int): List<Memory> = memories
             .filter { it.layer == layer }
@@ -193,6 +194,10 @@ object MemoryEngine {
         }
         if (!focusText.isNullOrBlank()) {
             kept += keywordMatched(memories, focusText, now, kept.map { it.id }.toSet())
+        }
+        val seen = kept.map { it.id }.toSet().toMutableSet()
+        for (memory in extraMemories) {
+            if (seen.add(memory.id)) kept += memory
         }
         return kept
     }

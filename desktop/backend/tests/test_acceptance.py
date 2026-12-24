@@ -14,7 +14,7 @@ import httpx
 import pytest
 from starlette.requests import Request
 
-from yumefriend import episodes, memory_catchup, memory_reflection
+from yumefriend import embedding, episodes, memory_catchup, memory_reflection
 from yumefriend import memory as memory_service
 from yumefriend.context import load_prompt_context
 from yumefriend.core import CoreClient
@@ -716,6 +716,46 @@ def test_memory_reflection_writes_episodes_updates_state_and_injects_notes(host)
                 complete=fake_complete,
             )
             assert again["scanned"] == 0
+        finally:
+            await core.close()
+
+    asyncio.run(verify())
+
+
+def test_local_embedding_backfills_hybrid_recall_and_cleans_deleted_memory(host):
+    _, _, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        try:
+            target, _ = await memory_service.save(
+                core,
+                "agent",
+                "f",
+                content="用户最近在准备408考研资料",
+                tag="normal",
+                layer="long_term",
+                importance=0.1,
+            )
+            for index in range(8):
+                await memory_service.save(
+                    core,
+                    "agent",
+                    "f",
+                    content=f"无关的长期记忆 {index}",
+                    tag="normal",
+                    layer="long_term",
+                    importance=0.9,
+                )
+            assert await embedding.backfill(core, limit=20) >= 1
+            hits = await embedding.vector_hits(core, "f", "上次那个买资料的事")
+            assert any(item["id"] == target["id"] for item in hits)
+            rows = (await core.read_all("memory", "embeddings", filter={"friend_id": "f"}))["items"]
+            assert len(rows) == len(await memory_service.list_alive(core, "f"))
+            assert len(embedding.decode_vector(rows[0]["vector"])) == embedding.DIM
+            await memory_service.delete(core, "user", target["id"])
+            after = (await core.read_all("memory", "embeddings", filter={"friend_id": "f"}))["items"]
+            assert all(item["owner_id"] != target["id"] for item in after)
         finally:
             await core.close()
 

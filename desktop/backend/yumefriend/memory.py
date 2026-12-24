@@ -466,6 +466,9 @@ async def delete(
     if actor == "agent" and current.get("tag") == "notebook":
         raise ValueError("notebook 记忆只能由用户删除")
     await core.write("memory", "memories", "delete", {"id": memory_id})
+    from yumefriend import embedding
+
+    await embedding.delete_memory_embedding(core, memory_id)
     await record_event(
         core,
         current["friend_id"],

@@ -18,7 +18,7 @@ from loguru import logger
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
-from yumefriend import DATA_DIR, __version__, memory_catchup, memory_reflection
+from yumefriend import DATA_DIR, __version__, embedding, memory_catchup, memory_reflection
 from yumefriend import memory as memory_service
 from yumefriend.assets import asset_data_url, cleanup_audio_assets
 from yumefriend.assets import router as assets_router
@@ -102,12 +102,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     cleanup = asyncio.create_task(cleanup_voice_loop(core))
     catchup = asyncio.create_task(memory_catchup.loop(core))
     reflection = asyncio.create_task(memory_reflection.loop(core))
+    embedding_backfill = asyncio.create_task(embedding.backfill_loop(core))
     yield
     reminder.cancel()
     life.cancel()
     cleanup.cancel()
     catchup.cancel()
     reflection.cancel()
+    embedding_backfill.cancel()
     await core.close()
 
 
@@ -515,6 +517,7 @@ async def patch_friend(
 
 async def delete_friend_records(core: CoreClient, friend_id: str) -> None:
     await delete_friend_summaries(core, friend_id)
+    await embedding.delete_friend_embeddings(core, friend_id)
     friend_entities = [
         ("friend", "friend_states", "friend_id"),
         ("chat", "messages", "id"),

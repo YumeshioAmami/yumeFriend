@@ -109,6 +109,65 @@ class AcceptanceTest {
     }
 
     @Test
+    fun memoriesAndEpisodesSyncButEmbeddingsStayLocal() {
+        val sourceFile = File(context.cacheDir, "memory-source-${UUID.randomUUID()}.db")
+        val source = YumeCore(modules, openDatabase(sourceFile.path), "desktop-owner", "yumeFriend")
+        try {
+            source.write(WriteRequest("memory", "memories", WriteOp.CREATE, buildJsonObject {
+                put("id", "memory-sync")
+                put("friend_id", "f")
+                put("tag", "normal")
+                put("layer", "permanent")
+                put("content", "用户不吃香菜")
+                put("importance", 0.8)
+                put("created_at", "2026-12-24T00:00:00Z")
+                put("refreshed_at", "2026-12-24T00:00:00Z")
+            }))
+            source.write(WriteRequest("memory", "friend_episodes", WriteOp.CREATE, buildJsonObject {
+                put("id", "episode-sync")
+                put("friend_id", "f")
+                put("kind", "episode")
+                put("summary", "他完成了拖延很久的事")
+                put("importance", 0.6)
+                put("confidence", 0.8)
+                put("evidence_json", "[]")
+                put("source_message_ids_json", "[]")
+                put("occurred_at", "2026-12-24T00:00:00Z")
+                put("created_at", "2026-12-24T00:00:00Z")
+            }))
+            source.write(WriteRequest("memory", "embeddings", WriteOp.CREATE, buildJsonObject {
+                put("owner_type", "memory")
+                put("owner_id", "memory-sync")
+                put("friend_id", "f")
+                put("model", "bge-small-zh-v1.5-int8")
+                put("dim", 2)
+                put("content_hash", "hash")
+                put("vector", "AAAAAAAAAAA=")
+            }))
+            val pulled = source.pull(SyncPullRequest("test-android", moduleIds = listOf("memory")))
+            core.push(SyncPushRequest("desktop-owner", changes = pulled.changes, tombstones = pulled.tombstones))
+            val memory = repo.memories("f").single()
+            assertEquals("permanent", memory.layer)
+            assertEquals("normal", memory.tag)
+            assertEquals("2026-12-24T00:00:00Z", memory.refreshedAt)
+            val episodeRows = core.read(
+                ReadRequest("memory", "friend_episodes", mapOf("friend_id" to JsonPrimitive("f"))),
+            ).items
+            assertEquals("episode-sync", episodeRows.single()["id"]?.jsonPrimitive?.content)
+            assertTrue(core.read(ReadRequest("memory", "embeddings")).items.isEmpty())
+            source.write(WriteRequest("memory", "memories", WriteOp.DELETE, buildJsonObject {
+                put("id", "memory-sync")
+            }))
+            val deletion = source.pull(SyncPullRequest("test-android", moduleIds = listOf("memory")))
+            core.push(SyncPushRequest("desktop-owner", changes = deletion.changes, tombstones = deletion.tombstones))
+            assertTrue(repo.memories("f").isEmpty())
+        } finally {
+            source.close()
+            SQLiteDatabase.deleteDatabase(sourceFile)
+        }
+    }
+
+    @Test
     fun migratesLegacyEventsWithoutLosingHistoryAndSyncsTheirDeletion() {
         core.close()
         SQLiteDatabase.deleteDatabase(database)
@@ -125,7 +184,8 @@ class AcceptanceTest {
                 manifest = loaded.manifest.copy(
                     entities = loaded.manifest.entities
                         .filterNot {
-                            loaded.manifest.moduleId == "memory" && it.name == "friend_episodes"
+                            loaded.manifest.moduleId == "memory" &&
+                                it.name in setOf("friend_episodes", "embeddings")
                         }
                         .map {
                             when {
@@ -205,6 +265,27 @@ class AcceptanceTest {
         assertTrue(repo.memoryEvents(friend.id).any {
             it.actor == "system" && it.action == "update" && it.afterJson?.contains("dedup_merge") == true
         })
+    }
+
+    @Test
+    fun localEmbeddingBackfillsAndRecallsSemantically() = runBlocking {
+        val app = context.applicationContext as YumeApp
+        assertTrue(app.ensureEmbeddingAssets())
+        assertTrue(EmbeddingBridge.isReady())
+        assertEquals(512, EmbeddingBridge.embed("测试本地向量").size)
+        val friend = repo.createFriend("向量回忆", "", "")
+        val target = repo.addMemory(friend.id, "用户最近在准备408考研资料", "long_term", 0.1)
+        repeat(8) { index ->
+            repo.addMemory(friend.id, "无关的长期记忆 $index", "long_term", 0.9)
+        }
+        assertTrue(repo.runEmbeddingBackfill(20) >= 1)
+        val hits = repo.vectorRecall(friend.id, "上次那个买资料的事")
+        assertTrue(hits.any { it.id == target.id })
+        repo.deleteMemory(target)
+        val rows = core.read(
+            ReadRequest("memory", "embeddings", mapOf("friend_id" to JsonPrimitive(friend.id))),
+        ).items
+        assertTrue(rows.none { it["owner_id"]?.jsonPrimitive?.content == target.id })
     }
 
     @Test

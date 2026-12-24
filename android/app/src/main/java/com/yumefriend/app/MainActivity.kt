@@ -242,6 +242,7 @@ private fun YumeRoot(repository: YumeRepository) {
             withContext(Dispatchers.IO) {
                 repository.runMemoryCatchup()
                 repository.runMemoryReflection()
+                repository.runEmbeddingBackfill()
             }
         }
     }

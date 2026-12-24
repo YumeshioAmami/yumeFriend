@@ -35,8 +35,17 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
+
+private const val EMBEDDING_MODEL = "bge-small-zh-v1.5-int8"
+private const val EMBEDDING_DIM = 512
+private const val EMBEDDING_MIN_SIMILARITY = 0.45
+private const val EMBEDDING_TOP_K = 12
 
 data class Friend(
     val id: String,
@@ -377,6 +386,23 @@ class YumeRepository(
                 })
             }
         }
+        read(
+            "memory",
+            "embeddings",
+            mapOf("friend_id" to text(friend.id)),
+            1_000_000,
+        ).forEach { row ->
+            write(
+                "memory",
+                "embeddings",
+                WriteOp.DELETE,
+                buildJsonObject {
+                    put("owner_type", text(row.str("owner_type")))
+                    put("owner_id", text(row.str("owner_id")))
+                    put("model", text(row.str("model")))
+                },
+            )
+        }
         write("friend", "friends", WriteOp.DELETE, buildJsonObject { put("id", text(friend.id)) })
     }
 
@@ -678,6 +704,7 @@ class YumeRepository(
             1,
         ).firstOrNull()
         write("memory", "memories", WriteOp.DELETE, buildJsonObject { put("id", text(memory.id)) })
+        deleteEmbedding(memory.id)
         memoryEvent(
             memory.friendId,
             memory.id,
@@ -688,19 +715,146 @@ class YumeRepository(
         )
     }
 
+    private fun deleteEmbedding(ownerId: String) {
+        read(
+            "memory",
+            "embeddings",
+            mapOf(
+                "owner_type" to text("memory"),
+                "owner_id" to text(ownerId),
+                "model" to text(EMBEDDING_MODEL),
+            ),
+            10,
+        ).forEach { row ->
+            write(
+                "memory",
+                "embeddings",
+                WriteOp.DELETE,
+                buildJsonObject {
+                    put("owner_type", text(row.str("owner_type")))
+                    put("owner_id", text(row.str("owner_id")))
+                    put("model", text(row.str("model")))
+                },
+            )
+        }
+    }
+
+    private fun contentDigest(text: String): String =
+        MessageDigest.getInstance("SHA-1")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    private fun encodeVector(vector: List<Float>): String {
+        val buffer = ByteBuffer.allocate(vector.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        vector.forEach { buffer.putFloat(it) }
+        return Base64.getEncoder().encodeToString(buffer.array())
+    }
+
+    private fun decodeVector(value: String): List<Float> {
+        val bytes = Base64.getDecoder().decode(value)
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        return List(bytes.size / 4) { buffer.getFloat() }
+    }
+
+    fun runEmbeddingBackfill(limit: Int = 64): Int {
+        if (!EmbeddingBridge.isReady()) return 0
+        val all = read("memory", "memories", limit = 1_000_000).map { it.toMemory() }
+            .filter { it.layer != "short_term" }
+        val rows = read(
+            "memory",
+            "embeddings",
+            mapOf("owner_type" to text("memory"), "model" to text(EMBEDDING_MODEL)),
+            1_000_000,
+        )
+        val known = rows.associateBy { it.str("owner_id") }
+        var changed = 0
+        for (memory in all) {
+            val digest = contentDigest(memory.content)
+            val existing = known[memory.id]
+            if (existing != null && existing.str("content_hash") == digest) continue
+            val vector = EmbeddingBridge.embed(memory.content)
+            if (vector.size != EMBEDDING_DIM) return changed
+            val data = buildJsonObject {
+                put("owner_type", text("memory"))
+                put("owner_id", text(memory.id))
+                put("friend_id", text(memory.friendId))
+                put("model", text(EMBEDDING_MODEL))
+                put("dim", number(vector.size))
+                put("content_hash", text(digest))
+                put("vector", text(encodeVector(vector)))
+            }
+            write(
+                "memory",
+                "embeddings",
+                if (existing == null) WriteOp.CREATE else WriteOp.UPDATE,
+                data,
+            )
+            changed += 1
+            if (changed >= limit) break
+        }
+        return changed
+    }
+
+    fun vectorRecall(
+        friendId: String,
+        query: String,
+        excludeIds: Set<String> = emptySet(),
+    ): List<Memory> {
+        if (!EmbeddingBridge.isReady() || query.isBlank()) return emptyList()
+        val queryVector = EmbeddingBridge.embed(query)
+        if (queryVector.size != EMBEDDING_DIM) return emptyList()
+        val candidates = memories(friendId)
+            .filter { it.layer != "short_term" && it.id !in excludeIds }
+            .associateBy { it.id }
+        val rows = read(
+            "memory",
+            "embeddings",
+            mapOf(
+                "friend_id" to text(friendId),
+                "owner_type" to text("memory"),
+                "model" to text(EMBEDDING_MODEL),
+            ),
+            1_000_000,
+        )
+        val scored = mutableListOf<Pair<Double, Memory>>()
+        for (row in rows) {
+            val memory = candidates[row.str("owner_id")] ?: continue
+            val vector = runCatching { decodeVector(row.str("vector")) }.getOrNull() ?: continue
+            if (vector.size != queryVector.size) continue
+            var score = 0.0
+            for (index in vector.indices) score += queryVector[index] * vector[index]
+            if (score >= EMBEDDING_MIN_SIMILARITY) scored += score to memory
+        }
+        return scored.sortedByDescending { it.first }.take(EMBEDDING_TOP_K).map { it.second }
+    }
+
     fun recallMemories(friendId: String, query: String): List<Memory> {
         val all = memories(friendId)
         val terms = query.split(Regex("[\\s，。、！？!?,.;:：；]+")).filter { it.isNotBlank() }
-        if (terms.isEmpty()) return emptyList()
-        val strict = all.filter { memory ->
-            terms.any { term -> memory.content.contains(term, ignoreCase = true) }
-        }.sortedByDescending { MemoryEngine.memoryScore(it) }
-        if (strict.size >= 10) return strict.take(10)
-        val seen = strict.map { it.id }.toSet()
-        val rest = all.filter {
-            it.id !in seen && it.layer in setOf("pinned", "permanent", "long_term")
-        }.sortedByDescending { it.refreshedAt }
-        return (strict + rest).take(10)
+        val strict = if (terms.isEmpty()) {
+            emptyList()
+        } else {
+            all.filter { memory ->
+                terms.any { term -> memory.content.contains(term, ignoreCase = true) }
+            }.sortedByDescending { MemoryEngine.memoryScore(it) }
+        }
+        val keywordResult = if (strict.size >= 10) {
+            strict.take(10)
+        } else {
+            val seen = strict.map { it.id }.toSet()
+            val rest = all.filter {
+                it.id !in seen && it.layer in setOf("pinned", "permanent", "long_term")
+            }.sortedByDescending { it.refreshedAt }
+            (strict + rest).take(10)
+        }
+        if (keywordResult.size >= 10 || query.isBlank()) return keywordResult
+        val seen = keywordResult.map { it.id }.toSet().toMutableSet()
+        val merged = keywordResult.toMutableList()
+        for (memory in vectorRecall(friendId, query, seen)) {
+            if (seen.add(memory.id)) merged += memory
+            if (merged.size >= 10) break
+        }
+        return merged.take(10)
     }
 
     fun searchMemories(
@@ -1337,7 +1491,12 @@ class YumeRepository(
         try {
             val config = llmConfig() ?: error("请先在设置里填写模型")
             val memoryText = if (featureEnabled("feature_memory_enabled")) {
-                MemoryEngine.selectMemories(memories(friend.id), focusText = userText)
+                val vectorMemories = vectorRecall(friend.id, userText)
+                MemoryEngine.selectMemories(
+                    memories(friend.id),
+                    focusText = userText,
+                    extraMemories = vectorMemories,
+                )
                     .joinToString("\n") { MemoryEngine.formatMemoryLine(it) }
             } else {
                 ""

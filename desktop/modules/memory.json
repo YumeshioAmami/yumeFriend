@@ -1,6 +1,6 @@
 {
   "module_id": "memory",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "entities": [
     {
       "name": "memories",
@@ -73,6 +73,26 @@
         "origin_product_id": "TEXT",
         "deleted_at": "TEXT"
       }
+    },
+    {
+      "name": "embeddings",
+      "key": [
+        "owner_type",
+        "owner_id",
+        "model"
+      ],
+      "sync": false,
+      "assets": false,
+      "columns": {
+        "owner_type": "TEXT",
+        "owner_id": "TEXT",
+        "friend_id": "TEXT",
+        "model": "TEXT",
+        "dim": "INTEGER",
+        "content_hash": "TEXT",
+        "vector": "BLOB",
+        "deleted_at": "TEXT"
+      }
     }
   ],
   "migrations": [
@@ -105,6 +125,13 @@
       "sql": [
         "CREATE TABLE friend_episodes (id TEXT PRIMARY KEY, friend_id TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, meaning TEXT, tone TEXT, unresolved TEXT, importance REAL NOT NULL DEFAULT 0.5, confidence REAL NOT NULL DEFAULT 0.5, evidence_json TEXT NOT NULL DEFAULT '[]', source_message_ids_json TEXT NOT NULL DEFAULT '[]', occurred_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT, deleted_at TEXT, origin_device_id TEXT NOT NULL, origin_product_id TEXT NOT NULL);",
         "CREATE INDEX IF NOT EXISTS idx_friend_episodes_friend_time ON friend_episodes(friend_id, occurred_at);"
+      ]
+    },
+    {
+      "version": 5,
+      "sql": [
+        "CREATE TABLE embeddings (owner_type TEXT NOT NULL, owner_id TEXT NOT NULL, friend_id TEXT NOT NULL, model TEXT NOT NULL, dim INTEGER NOT NULL, content_hash TEXT NOT NULL, vector BLOB NOT NULL, deleted_at TEXT, PRIMARY KEY (owner_type, owner_id, model));",
+        "CREATE INDEX IF NOT EXISTS idx_embeddings_friend ON embeddings(friend_id);"
       ]
     }
   ],
