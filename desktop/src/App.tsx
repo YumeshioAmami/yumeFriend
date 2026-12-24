@@ -1,11 +1,17 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type WheelEvent as ReactWheelEvent,
 } from "react";
+import {
+  isChatNearBottom,
+  preserveChatViewport,
+  scrollChatToLatest,
+} from "./chatScroll";
 import {
   assetUrl,
   downloadLive2DRuntime,
@@ -1037,6 +1043,34 @@ function Chat() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const friend = friends.find((item) => item.id === selectedId);
   const streamingMessage = [...messages].reverse().find((message) => message.status === "streaming");
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const friendIdRef = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    const friendChanged = friendIdRef.current !== (friend?.id ?? null);
+    friendIdRef.current = friend?.id ?? null;
+    if (friendChanged) {
+      stickToBottomRef.current = true;
+      if (scroll) scrollChatToLatest(scroll);
+      return;
+    }
+    if (scroll && stickToBottomRef.current) scrollChatToLatest(scroll);
+  }, [friend?.id, messages]);
+
+  const loadOlder = async () => {
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    const previousHeight = scroll.scrollHeight;
+    const previousTop = scroll.scrollTop;
+    stickToBottomRef.current = false;
+    await loadOlderMessages();
+    window.requestAnimationFrame(() => {
+      const current = scrollRef.current;
+      if (current) preserveChatViewport(current, previousHeight, previousTop);
+    });
+  };
 
   if (!friend) {
     return (
@@ -1090,13 +1124,19 @@ function Chat() {
           </button>
         </div>
       </div>
-      <div className="chat-scroll">
+      <div
+        ref={scrollRef}
+        className="chat-scroll"
+        onScroll={(event) => {
+          stickToBottomRef.current = isChatNearBottom(event.currentTarget);
+        }}
+      >
         <div className="chat-inner">
           {messageCursor && (
             <div className="mb-4 text-center">
               <button
                 className="rounded border border-[var(--border)] px-3 py-1 text-xs text-[var(--muted)] hover:text-[var(--text)]"
-                onClick={() => void loadOlderMessages()}
+                onClick={() => void loadOlder()}
               >
                 加载更早
               </button>
@@ -1194,6 +1234,7 @@ function Chat() {
           onSubmit={(event) => {
             event.preventDefault();
             if (sending || !draft.trim()) return;
+            stickToBottomRef.current = true;
             void sendMessage(draft, assetIds);
             setDraft("");
             setAssetIds([]);
