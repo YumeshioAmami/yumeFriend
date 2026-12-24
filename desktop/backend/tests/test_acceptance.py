@@ -15,6 +15,7 @@ import pytest
 from starlette.requests import Request
 
 from yumefriend import memory as memory_service
+from yumefriend import memory_catchup
 from yumefriend.context import load_prompt_context
 from yumefriend.core import CoreClient
 from yumefriend.life import pause_life, read_life, resume_life
@@ -546,6 +547,78 @@ def test_memory_selection_quotas_freshness_and_keyword_hit():
     assert "rare" in ids
     assert "short" not in ids
     assert "perm-8" not in ids
+
+
+def test_memory_catchup_uses_watermark_known_memories_and_dedup(host):
+    _, _, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        try:
+            now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+            await memory_service.save(
+                core,
+                "agent",
+                "f",
+                content="用户叫小明",
+                tag="normal",
+                layer="long_term",
+            )
+            await core.write("friend", "friend_states", "create", {"friend_id": "f"})
+            await core.write("chat", "messages", "create", {
+                "friend_id": "f",
+                "role": "user",
+                "kind": "chat",
+                "content": "我叫小明，最近在学 Rust",
+                "proactive": 0,
+                "status": "completed",
+                "created_at": "2026-12-24T11:50:00Z",
+            })
+            await core.write("chat", "messages", "create", {
+                "friend_id": "f",
+                "role": "assistant",
+                "kind": "chat",
+                "content": "记住了",
+                "proactive": 0,
+                "status": "completed",
+                "created_at": "2026-12-24T11:51:00Z",
+            })
+            prompts: list[str] = []
+
+            async def fake_complete(_config, messages):
+                prompts.append(messages[0]["content"])
+                return json.dumps([
+                    {"content": "用户叫 小明。", "layer": "long_term", "importance": 0.5},
+                    {"content": "用户最近在学 Rust", "layer": "long_term", "importance": 0.7},
+                ], ensure_ascii=False)
+
+            stats = await memory_catchup.run_for_friend(
+                core,
+                {"id": "f", "name": "测试"},
+                SimpleNamespace(base_url="", api_key="test", model="test"),
+                now=now,
+                complete=fake_complete,
+            )
+            assert stats == {"scanned": 2, "saved": 2, "merged": 1}
+            assert "用户叫小明" in prompts[0]
+            alive = await memory_service.list_alive(core, "f")
+            assert {item["content"] for item in alive} == {"用户叫 小明。", "用户最近在学 Rust"}
+            state = (await core.read(
+                "friend", "friend_states", filter={"friend_id": "f"}, limit=1,
+            ))["items"][0]
+            assert state["last_catchup_at"] == "2026-12-24T11:51:00Z"
+            again = await memory_catchup.run_for_friend(
+                core,
+                {"id": "f", "name": "测试"},
+                SimpleNamespace(base_url="", api_key="test", model="test"),
+                now=now,
+                complete=fake_complete,
+            )
+            assert again["scanned"] == 0
+        finally:
+            await core.close()
+
+    asyncio.run(verify())
 
 
 def test_large_history_and_prompt_context_are_not_truncated(host):

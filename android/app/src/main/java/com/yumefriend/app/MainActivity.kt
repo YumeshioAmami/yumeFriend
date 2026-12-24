@@ -236,6 +236,12 @@ private fun YumeRoot(repository: YumeRepository) {
     LaunchedEffect(repository) {
         update.check(atStartup = true)
     }
+    LaunchedEffect(repository) {
+        while (true) {
+            delay(30_000)
+            withContext(Dispatchers.IO) { repository.runMemoryCatchup() }
+        }
+    }
     if (tab == "friends" && chatFriend == null) {
         LaunchedEffect(repository) {
             val changes = repository.friendListChanges()

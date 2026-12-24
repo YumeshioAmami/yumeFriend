@@ -18,7 +18,7 @@ from loguru import logger
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
-from yumefriend import DATA_DIR, __version__
+from yumefriend import DATA_DIR, __version__, memory_catchup
 from yumefriend import memory as memory_service
 from yumefriend.assets import asset_data_url, cleanup_audio_assets
 from yumefriend.assets import router as assets_router
@@ -100,10 +100,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     reminder = asyncio.create_task(reminder_loop(core))
     life = asyncio.create_task(life_loop(core))
     cleanup = asyncio.create_task(cleanup_voice_loop(core))
+    catchup = asyncio.create_task(memory_catchup.loop(core))
     yield
     reminder.cancel()
     life.cancel()
     cleanup.cancel()
+    catchup.cancel()
     await core.close()
 
 

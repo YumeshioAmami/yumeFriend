@@ -16,11 +16,13 @@ import fi.iki.elonen.NanoHTTPD
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.json.JSONObject
 import org.junit.After
@@ -197,6 +199,51 @@ class AcceptanceTest {
         assertTrue(repo.memoryEvents(friend.id).any {
             it.actor == "system" && it.action == "update" && it.afterJson?.contains("dedup_merge") == true
         })
+    }
+
+    @Test
+    fun memoryCatchupUsesWatermarkAndWritesThroughMemoryRules() = runBlocking {
+        val friend = repo.createFriend("记忆补漏", "", "")
+        var calls = 0
+        val server = object : NanoHTTPD(0) {
+            override fun serve(session: IHTTPSession): Response {
+                calls += 1
+                val files = HashMap<String, String>()
+                session.parseBody(files)
+                JSONObject(files.getValue("postData"))
+                return newFixedLengthResponse(
+                    """{"choices":[{"message":{"content":"[{\"content\":\"learned rust\",\"layer\":\"long_term\",\"importance\":0.7}]"}}]}""",
+                )
+            }
+        }
+        server.start()
+        try {
+            repo.putSetting("llm_base_url", "\"http://127.0.0.1:${server.listeningPort}/v1\"")
+            repo.putSetting("llm_api_key", "\"test\"")
+            repo.putSetting("llm_model", "\"test\"")
+            write("chat", "messages", "id" to "catchup-u", "friend_id" to friend.id,
+                "role" to "user", "kind" to "chat", "content" to "I am learning rust",
+                "proactive" to 0, "status" to "completed", "created_at" to "2026-12-24T11:50:00Z")
+            write("chat", "messages", "id" to "catchup-a", "friend_id" to friend.id,
+                "role" to "assistant", "kind" to "chat", "content" to "remembered",
+                "proactive" to 0, "status" to "completed", "created_at" to "2026-12-24T11:51:00Z")
+            val handled = repo.runMemoryCatchup(
+                idleSeconds = 300,
+                now = Instant.parse("2026-12-24T12:00:00Z"),
+            )
+            assertEquals(1, handled)
+            assertEquals(1, calls)
+            assertTrue(repo.memories(friend.id).any { it.content == "learned rust" && it.layer == "long_term" })
+            val state = core.read(ReadRequest("friend", "friend_states", mapOf("friend_id" to JsonPrimitive(friend.id)))).items.single()
+            assertEquals("2026-12-24T11:51:00Z", state["last_catchup_at"]?.jsonPrimitive?.content)
+            val again = repo.runMemoryCatchup(
+                idleSeconds = 300,
+                now = Instant.parse("2026-12-24T12:00:00Z"),
+            )
+            assertEquals(0, again)
+        } finally {
+            server.stop()
+        }
     }
 
     @Test

@@ -1338,6 +1338,111 @@ class YumeRepository(
         }
     }
 
+    suspend fun runMemoryCatchup(
+        idleSeconds: Long = 5 * 60,
+        now: Instant = Instant.now(),
+    ): Int {
+        if (!featureEnabled("feature_memory_enabled")) return 0
+        val config = llmConfig() ?: return 0
+        var handled = 0
+        for (friend in friends()) {
+            try {
+                val state = read(
+                    "friend",
+                    "friend_states",
+                    mapOf("friend_id" to text(friend.id)),
+                    1,
+                ).firstOrNull()
+                val watermark = state?.str("last_catchup_at").orEmpty()
+                val messages = allMessages(friend.id).filter {
+                    it.role in setOf("user", "assistant") && it.content.isNotBlank()
+                }
+                val lastAt = MemoryEngine.parseTime(messages.lastOrNull()?.createdAt) ?: continue
+                if (now.epochSecond - lastAt.epochSecond < idleSeconds) continue
+                val watermarkAt = MemoryEngine.parseTime(watermark)
+                if (watermarkAt != null && lastAt <= watermarkAt) continue
+                val selected = if (watermark.isNotBlank()) {
+                    messages.filter { it.createdAt > watermark }
+                } else {
+                    messages.takeLast(60)
+                }.take(60)
+                if (selected.isEmpty()) continue
+                val existing = memories(friend.id)
+                val dialogue = selected.joinToString("\n") { message ->
+                    "${if (message.role == "user") "用户" else "朋友"}：${message.content}"
+                }
+                val system = (
+                    "从对话里提取值得记住的事实、偏好、计划或约定。" +
+                        "只返回 JSON 数组，每项格式 " +
+                        "{\"content\":\"...\",\"layer\":\"pinned|permanent|long_term|short_term\",\"importance\":0.5}。" +
+                        "没有可记的就返回 []。不要编造。\n\n" +
+                        MemoryEngine.LAYER_DECISION_RULES +
+                        "\n\n【它已经记过这些了，不要重复输出】\n" +
+                        existing.take(80).joinToString("\n") { "- ${it.content}" }.ifBlank { "（无）" }
+                    )
+                val reply = openAi.complete(
+                    config,
+                    listOf(
+                        "system" to system,
+                        "user" to "[对话开始]\n$dialogue\n[对话结束]",
+                    ),
+                    temperature = 0.3,
+                )
+                val start = reply.indexOf('[')
+                val end = reply.lastIndexOf(']')
+                if (start >= 0 && end >= start) {
+                    val items = JSONArray(reply.substring(start, end + 1))
+                    for (index in 0 until minOf(items.length(), 10)) {
+                        val item = items.optJSONObject(index) ?: continue
+                        val content = item.optString("content").trim()
+                        if (content.isBlank()) continue
+                        val layer = item.optString("layer").takeIf { it in MemoryEngine.LAYERS }
+                            ?: "long_term"
+                        val importance = if (item.has("importance") && !item.isNull("importance")) {
+                            item.optDouble("importance", 0.5).coerceIn(0.0, 1.0)
+                        } else {
+                            0.5
+                        }
+                        saveMemory(
+                            friend.id,
+                            content,
+                            "normal",
+                            layer,
+                            null,
+                            importance,
+                            "agent",
+                        )
+                    }
+                }
+                val nextWatermark = selected.last().createdAt
+                if (state == null) {
+                    write(
+                        "friend",
+                        "friend_states",
+                        WriteOp.CREATE,
+                        buildJsonObject {
+                            put("friend_id", text(friend.id))
+                            put("last_catchup_at", text(nextWatermark))
+                        },
+                    )
+                } else {
+                    write(
+                        "friend",
+                        "friend_states",
+                        WriteOp.UPDATE,
+                        buildJsonObject {
+                            put("friend_id", text(friend.id))
+                            put("last_catchup_at", text(nextWatermark))
+                        },
+                    )
+                }
+                handled += 1
+            } catch (_: Exception) {
+            }
+        }
+        return handled
+    }
+
     private val streamingDrafts = mutableMapOf<String, String>()
 
     fun sendMessageStream(friend: Friend, text: String): Flow<ChatEvent> = flow {
