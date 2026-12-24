@@ -14,8 +14,8 @@ android {
         applicationId = "com.yumefriend.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 49
-        versionName = "0.1.5"
+        versionCode = 50
+        versionName = "0.1.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
