@@ -1,6 +1,6 @@
 {
   "module_id": "memory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "entities": [
     {
       "name": "memories",
@@ -12,17 +12,14 @@
       "columns": {
         "id": "TEXT",
         "friend_id": "TEXT",
-        "kind": "TEXT",
+        "tag": "TEXT",
         "layer": "TEXT",
         "content": "TEXT",
         "context": "TEXT",
         "importance": "REAL",
-        "confidence": "REAL",
-        "occurred_at": "TEXT",
-        "source_message_ids_json": "TEXT",
         "expires_at": "TEXT",
-        "last_recalled_at": "TEXT",
         "created_at": "TEXT",
+        "refreshed_at": "TEXT",
         "updated_at": "TEXT",
         "deleted_at": "TEXT",
         "origin_device_id": "TEXT",
@@ -63,6 +60,17 @@
       "version": 2,
       "sql": [
         "ALTER TABLE memory_events ADD COLUMN deleted_at TEXT;"
+      ]
+    },
+    {
+      "version": 3,
+      "sql": [
+        "CREATE TABLE memories_v3 (id TEXT PRIMARY KEY, friend_id TEXT NOT NULL, tag TEXT NOT NULL, layer TEXT NOT NULL, content TEXT NOT NULL, context TEXT, importance REAL NOT NULL DEFAULT 0.5, expires_at TEXT, created_at TEXT NOT NULL, refreshed_at TEXT NOT NULL, updated_at TEXT, deleted_at TEXT, origin_device_id TEXT NOT NULL, origin_product_id TEXT NOT NULL);",
+        "INSERT INTO memories_v3 (id, friend_id, tag, layer, content, context, importance, expires_at, created_at, refreshed_at, updated_at, deleted_at, origin_device_id, origin_product_id) SELECT id, friend_id, CASE WHEN kind = 'note' THEN 'notebook' ELSE 'normal' END, layer, content, context, importance, expires_at, created_at, COALESCE(updated_at, created_at), updated_at, deleted_at, origin_device_id, origin_product_id FROM memories;",
+        "DROP TABLE memories;",
+        "ALTER TABLE memories_v3 RENAME TO memories;",
+        "CREATE INDEX IF NOT EXISTS idx_memories_friend_layer ON memories(friend_id, layer);",
+        "CREATE INDEX IF NOT EXISTS idx_memories_expires ON memories(expires_at) WHERE expires_at IS NOT NULL;"
       ]
     }
   ],

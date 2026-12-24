@@ -14,6 +14,7 @@ import httpx
 import pytest
 from starlette.requests import Request
 
+from yumefriend import memory as memory_service
 from yumefriend.context import load_prompt_context
 from yumefriend.core import CoreClient
 from yumefriend.life import pause_life, read_life, resume_life
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.mark.parametrize("entity,draft,patch", [
-    ("memories", {"content": "原始记忆", "kind": "fact", "layer": "long_term"}, {"content": "修改后的记忆"}),
+    ("memories", {"content": "原始记忆", "layer": "long_term"}, {"content": "修改后的记忆"}),
     ("schedules", {"title": "原始日程", "date_local": "2099-01-01", "time_local": "10:00"}, {"title": "修改后的日程"}),
     ("thoughts", {"content": "原始纸条"}, {"content": "修改后的纸条"}),
 ])
@@ -381,7 +382,10 @@ def test_peer_pull_never_expands_empty_authorization_intersection(host):
     client.post(f"/core/v1/peers/{peer_id}/grant", json={
         "module_id": "memory", "permission": "read",
     }).raise_for_status()
-    write("memory", "memories", {"friend_id": "f", "kind": "fact", "layer": "long_term", "content": "allowed"})
+    write("memory", "memories", {
+        "friend_id": "f", "tag": "normal", "layer": "long_term",
+        "content": "allowed", "refreshed_at": "2026-12-01T00:00:00Z",
+    })
     write("chat", "messages", {"friend_id": "f", "role": "user", "kind": "chat", "content": "private", "proactive": 0, "status": "completed"})
     headers = {"X-YF-Peer-Token": paired["pair_secret"]}
     for requested, expected in [(["chat"], set()), (["chat", "memory"], {"memory"}), ([], {"memory"})]:
@@ -394,6 +398,156 @@ def test_peer_pull_never_expands_empty_authorization_intersection(host):
         assert not data["tombstones"]
 
 
+def test_memory_dedup_refreshes_and_keeps_layers_separate(host):
+    _, _, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        try:
+            first, merged = await memory_service.save(
+                core,
+                "user",
+                "f",
+                content="用户叫小明",
+                tag="normal",
+                layer="permanent",
+                importance=0.5,
+            )
+            assert not merged
+            second, merged = await memory_service.save(
+                core,
+                "user",
+                "f",
+                content="用户叫 小明。",
+                tag="normal",
+                layer="permanent",
+                importance=0.8,
+            )
+            assert merged
+            assert second["id"] == first["id"]
+            assert second["content"] == "用户叫 小明。"
+            assert second["importance"] == 0.8
+            assert second["refreshed_at"] >= first["refreshed_at"]
+            other_layer, merged = await memory_service.save(
+                core,
+                "user",
+                "f",
+                content="用户叫 小明。",
+                tag="normal",
+                layer="long_term",
+            )
+            assert not merged
+            assert other_layer["id"] != first["id"]
+            assert len(await memory_service.list_alive(core, "f")) == 2
+            events = await memory_service.list_events(core, "f")
+            merged_event = next(item for item in events if item["actor"] == "system")
+            assert merged_event["action"] == "update"
+            assert "dedup_merge" in merged_event["after_json"]
+        finally:
+            await core.close()
+
+    asyncio.run(verify())
+
+
+def test_memory_short_term_expiry_and_layer_changes(host):
+    _, _, base = host
+
+    async def verify():
+        core = CoreClient(base + "/core/v1")
+        try:
+            record, _ = await memory_service.save(
+                core,
+                "user",
+                "f",
+                content="今天有点累",
+                tag="normal",
+                layer="short_term",
+            )
+            assert record["expires_at"] is not None
+            changed = await memory_service.update(core, "user", record["id"], layer="long_term")
+            assert changed["expires_at"] is None
+            changed = await memory_service.update(core, "user", record["id"], layer="short_term")
+            assert changed["expires_at"] is not None
+            await core.write("memory", "memories", "create", {
+                "friend_id": "f",
+                "tag": "normal",
+                "layer": "short_term",
+                "content": "已经过期",
+                "importance": 0.5,
+                "expires_at": "2000-01-01T00:00:00Z",
+                "refreshed_at": "2000-01-01T00:00:00Z",
+            })
+            assert all(item["content"] != "已经过期" for item in await memory_service.list_alive(core, "f"))
+            purged = await memory_service.purge_expired(core)
+            assert purged >= 1
+        finally:
+            await core.close()
+
+    asyncio.run(verify())
+
+
+def test_memory_selection_quotas_freshness_and_keyword_hit():
+    now = datetime(2026, 12, 24, tzinfo=UTC)
+    memories = [
+        {
+            "id": f"p{i}",
+            "layer": "pinned",
+            "content": f"pinned-{i}",
+            "importance": 0.5,
+            "created_at": "2026-01-01T00:00:00Z",
+            "refreshed_at": "2026-01-01T00:00:00Z",
+        }
+        for i in range(205)
+    ]
+    memories += [
+        {
+            "id": f"perm-{i}",
+            "layer": "permanent",
+            "content": f"permanent-{i}",
+            "importance": 0.9 if i < 8 else 0.1,
+            "created_at": f"2026-12-{i + 1:02d}T00:00:00Z",
+            "refreshed_at": f"2026-12-{i + 1:02d}T00:00:00Z",
+        }
+        for i in range(9)
+    ]
+    memories += [
+        {
+            "id": f"long-{i}",
+            "layer": "long_term",
+            "content": f"long-{i}",
+            "importance": 0.9,
+            "created_at": "2026-12-01T00:00:00Z",
+            "refreshed_at": "2026-12-01T00:00:00Z",
+        }
+        for i in range(8)
+    ]
+    memories += [
+        {
+            "id": "rare",
+            "layer": "long_term",
+            "content": "最近在准备 zephyr 项目",
+            "importance": 0.1,
+            "created_at": "2025-01-01T00:00:00Z",
+            "refreshed_at": "2025-01-01T00:00:00Z",
+        },
+        {
+            "id": "short",
+            "layer": "short_term",
+            "content": "zephyr today",
+            "importance": 1.0,
+            "created_at": "2026-12-24T00:00:00Z",
+            "refreshed_at": "2026-12-24T00:00:00Z",
+        },
+    ]
+    selected = memory_service.select_memories(memories, now=now, focus_text="zephyr")
+    ids = [item["id"] for item in selected]
+    assert sum(item["layer"] == "pinned" for item in selected) == 200
+    assert sum(item["layer"] == "permanent" for item in selected) == 8
+    assert "rare" in ids
+    assert "short" not in ids
+    assert "perm-8" not in ids
+
+
 def test_large_history_and_prompt_context_are_not_truncated(host):
     _, database, base = host
     with sqlite3.connect(database) as db:
@@ -402,8 +556,8 @@ def test_large_history_and_prompt_context_are_not_truncated(host):
             [(f"m{i:05}", f"2026-12-01T{i:05}", f"2026-12-01T{i:05}") for i in range(10025)],
         )
         db.executemany(
-            "INSERT INTO memories (id,friend_id,kind,layer,content,importance,created_at,updated_at,origin_device_id,origin_product_id) VALUES (?, 'f','fact','pinned',?,0.5,?,?,'a','yumeFriend')",
-            [(f"p{i:04}", f"pinned-{i}", str(i), str(i)) for i in range(525)],
+            "INSERT INTO memories (id,friend_id,tag,layer,content,importance,created_at,refreshed_at,updated_at,origin_device_id,origin_product_id) VALUES (?, 'f','normal','pinned',?,0.5,?,?,?,'a','yumeFriend')",
+            [(f"p{i:04}", f"pinned-{i}", str(i), str(i), str(i)) for i in range(525)],
         )
         db.execute("INSERT INTO document_chunks (document_id,seq,friend_id,text,created_at) VALUES ('d',0,'f','needle knowledge','z')")
 
@@ -418,7 +572,7 @@ def test_large_history_and_prompt_context_are_not_truncated(host):
             assert previous["items"][-1]["id"] == "m09824"
             assert not {row["id"] for row in page["items"]} & {row["id"] for row in previous["items"]}
             context = await load_prompt_context(core, "f", "needle")
-            assert len(context.memories.splitlines()) == 525
+            assert len(context.memories.splitlines()) == 200
             assert "needle knowledge" in context.knowledge
         finally:
             await core.close()

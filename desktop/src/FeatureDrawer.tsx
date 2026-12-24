@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   assetUrl,
   createMemory,
@@ -22,6 +22,7 @@ import {
   listDocuments,
   listFiles,
   listMemories,
+  listMemoryEvents,
   listSamples,
   listSchedules,
   listThoughts,
@@ -31,7 +32,6 @@ import {
   patchFriend,
   pauseLife,
   readFile,
-  recallMemories,
   resumeLife,
   rollbackStyle,
   saveStyle,
@@ -49,6 +49,7 @@ import {
   type Friend,
   type LifeState,
   type Memory,
+  type MemoryEvent,
   type Schedule,
   type SearchHit,
   type Thought,
@@ -89,152 +90,467 @@ function Drawer({
   );
 }
 
-function MemoryPanel({ friendId }: { friendId: string }) {
+const MEMORY_LAYERS = ["pinned", "permanent", "long_term", "short_term"] as const;
+const MEMORY_LAYER_LABEL: Record<string, string> = {
+  pinned: "钉住",
+  permanent: "永久",
+  long_term: "长期",
+  short_term: "短期",
+};
+const MEMORY_LAYER_HINT: Record<string, string> = {
+  pinned: "用户明确要求记住的，每轮都注入",
+  permanent: "过一年也成立的事实",
+  long_term: "这阵子的状态、计划和经历",
+  short_term: "只在这几天有意义，7 天后过期",
+};
+const MEMORY_SORTS = [
+  { key: "recent", label: "最近提起" },
+  { key: "importance", label: "重要度" },
+  { key: "created", label: "写入时间" },
+] as const;
+
+function shortDay(value: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+}
+
+function shortTime(value: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+function eventJson(raw: string | null): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === "object" ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function describeMemoryEvent(event: MemoryEvent): string {
+  const before = eventJson(event.before_json);
+  const after = eventJson(event.after_json);
+  if (event.action === "create") return "记下了一条新记忆";
+  if (event.action === "delete") return "删掉了一条记忆";
+  const parts: string[] = [];
+  if (typeof before.layer === "string" && typeof after.layer === "string" && before.layer !== after.layer) {
+    parts.push(`层：${MEMORY_LAYER_LABEL[before.layer] ?? before.layer} → ${MEMORY_LAYER_LABEL[after.layer] ?? after.layer}`);
+  }
+  if (typeof after.content === "string" && before.content !== after.content) {
+    parts.push(after.reason === "dedup_merge" ? "内容：去重合并（换成了新说法）" : "改了内容");
+  }
+  if (before.importance !== undefined && after.importance !== undefined && before.importance !== after.importance) {
+    parts.push(`重要度 ${before.importance} → ${after.importance}`);
+  }
+  return parts.length ? parts.join(" · ") : "改了这条记忆";
+}
+
+function memoryEventText(event: MemoryEvent): string {
+  const after = eventJson(event.after_json);
+  const before = eventJson(event.before_json);
+  return typeof after.content === "string"
+    ? after.content
+    : typeof before.content === "string"
+      ? before.content
+      : "";
+}
+
+function MemoryRow({
+  memory,
+  onChanged,
+  onError,
+}: {
+  memory: Memory;
+  onChanged: () => Promise<void>;
+  onError: (message: string) => void;
+}) {
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const [editing, setEditing] = useState(false);
+  const [content, setContent] = useState(memory.content);
+  const [importance, setImportance] = useState(memory.importance);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (editing) editorRef.current?.focus();
+  }, [editing]);
+
+  const save = async () => {
+    setBusy(true);
+    onError("");
+    try {
+      await updateMemory(memory.id, { content, importance });
+      setEditing(false);
+      await onChanged();
+    } catch (reason) {
+      onError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    setBusy(true);
+    onError("");
+    try {
+      await deleteMemory(memory.id);
+      await onChanged();
+    } catch (reason) {
+      onError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changeLayer = async (next: Memory["layer"]) => {
+    if (next === memory.layer) return;
+    setBusy(true);
+    onError("");
+    try {
+      await updateMemory(memory.id, { layer: next });
+      await onChanged();
+    } catch (reason) {
+      onError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (editing) {
+    return (
+      <div className="rounded border border-stone-300 bg-white/70 p-2">
+        <textarea
+          ref={editorRef}
+          className="h-20 w-full resize-none rounded border border-stone-300 px-2 py-1.5 text-sm"
+          value={content}
+          onChange={(event) => setContent(event.target.value)}
+        />
+        <div className="mt-1 flex items-center gap-2 text-xs text-stone-500">
+          重要度
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.1}
+            value={importance}
+            onChange={(event) => setImportance(Number(event.target.value))}
+          />
+          <span className="w-6 tabular-nums">{importance.toFixed(1)}</span>
+          <button
+            className="ml-auto rounded bg-stone-800 px-2.5 py-1 text-white disabled:opacity-40"
+            disabled={busy || !content.trim()}
+            onClick={() => void save()}
+          >
+            保存
+          </button>
+          <button
+            className="rounded border border-stone-300 px-2.5 py-1"
+            onClick={() => {
+              setContent(memory.content);
+              setImportance(memory.importance);
+              setEditing(false);
+            }}
+          >
+            取消
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="group flex items-start gap-2 rounded border border-stone-200 p-2">
+      <p className="flex-1 whitespace-pre-wrap break-words text-sm text-stone-800">{memory.content}</p>
+      <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
+        <select
+          value={memory.layer}
+          disabled={busy}
+          title={MEMORY_LAYER_HINT[memory.layer]}
+          onChange={(event) => void changeLayer(event.target.value)}
+          className="rounded border border-stone-300 bg-white px-1 py-0.5 text-[11px] text-stone-600"
+        >
+          {MEMORY_LAYERS.map((key) => (
+            <option key={key} value={key}>
+              {MEMORY_LAYER_LABEL[key]}
+            </option>
+          ))}
+        </select>
+        {memory.tag === "notebook" && (
+          <span className="rounded bg-stone-100 px-1 text-[10px] text-stone-500">我告诉它的</span>
+        )}
+        <span className="text-[10px] text-stone-400">近 {shortDay(memory.refreshed_at)}</span>
+        <button className="text-xs text-stone-500" onClick={() => setEditing(true)}>
+          编辑
+        </button>
+        <button className="text-xs text-red-500 disabled:opacity-40" disabled={busy} onClick={() => void remove()}>
+          删除
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function MemoryPanel({ friendId }: { friendId: string }) {
+  const PAGE_SIZE = 50;
   const errorRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<"memories" | "events">("memories");
   const [items, setItems] = useState<Memory[]>([]);
-  const [content, setContent] = useState("");
-  const [kind, setKind] = useState("note");
-  const [layer, setLayer] = useState("long_term");
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [layer, setLayer] = useState("");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<"recent" | "importance" | "created">("recent");
+  const [loading, setLoading] = useState(true);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [draftLayer, setDraftLayer] = useState("pinned");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [events, setEvents] = useState<MemoryEvent[]>([]);
+  const [eventsBusy, setEventsBusy] = useState(false);
 
   useEffect(() => {
     if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
   }, [error]);
 
-  const load = async () => {
+  const load = useCallback(
+    async (offset: number, append: boolean) => {
+      try {
+        const page = await listMemories(friendId, {
+          layer: layer || undefined,
+          search: search || undefined,
+          sort,
+          limit: PAGE_SIZE,
+          offset,
+        });
+        setItems((previous) => (append ? [...previous, ...page.items] : page.items));
+        setTotal(page.total);
+        setCounts(page.layer_counts ?? {});
+        setError("");
+      } catch (reason) {
+        setError(String(reason));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [friendId, layer, search, sort],
+  );
+
+  const loadEvents = useCallback(async () => {
+    setEventsBusy(true);
     try {
-      const result = await listMemories(friendId);
-      setItems(result.items);
+      const result = await listMemoryEvents(friendId);
+      setEvents(result.items);
     } catch (reason) {
       setError(String(reason));
+    } finally {
+      setEventsBusy(false);
     }
-  };
-
-  useEffect(() => {
-    void load();
   }, [friendId]);
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!content.trim()) return;
+  useEffect(() => {
+    setLoading(true);
+    const timer = window.setTimeout(() => void load(0, false), 220);
+    return () => window.clearTimeout(timer);
+  }, [load]);
+
+  const add = async () => {
+    const text = draft.trim();
+    if (!text || busy) return;
+    setBusy(true);
     setError("");
     try {
-      if (editingId) {
-        await updateMemory(editingId, { content, kind, layer });
-      } else {
-        await createMemory(friendId, { content, kind, layer });
-      }
-      setContent("");
-      setEditingId(null);
-      await load();
+      const result = await createMemory(friendId, { content: text, layer: draftLayer });
+      setDraft("");
+      setNote(result.merged ? "这件事它已经记过了，我给它合并了" : "记下了");
+      await load(0, false);
     } catch (reason) {
       setError(String(reason));
+    } finally {
+      setBusy(false);
     }
   };
 
+  const hasMore = items.length < total;
+  const allCount = Object.values(counts).reduce((sum, value) => sum + value, 0);
+
   return (
-    <div className="space-y-4">
-      <form className="space-y-2" onSubmit={submit}>
-        <textarea
-          ref={editorRef}
-          className="h-20 w-full resize-none rounded border border-stone-300 px-2 py-1.5 text-sm"
-          placeholder="记一件事……"
-          value={content}
-          onChange={(event) => setContent(event.target.value)}
-        />
-        <div className="flex gap-2">
-          <select
-            className="flex-1 rounded border border-stone-300 px-2 py-1.5 text-xs"
-            value={kind}
-            onChange={(event) => setKind(event.target.value)}
-          >
-            <option value="note">备注</option>
-            <option value="fact">事实</option>
-            <option value="preference">偏好</option>
-            <option value="promise">约定</option>
-            <option value="experience">经历</option>
-          </select>
-          <select
-            className="flex-1 rounded border border-stone-300 px-2 py-1.5 text-xs"
-            value={layer}
-            onChange={(event) => setLayer(event.target.value)}
-          >
-            <option value="pinned">置顶</option>
-            <option value="long_term">长期</option>
-            <option value="short_term">短期</option>
-          </select>
-          <button className="rounded bg-stone-800 px-3 py-1.5 text-xs text-white">
-            {editingId ? "保存" : "添加"}
-          </button>
-        </div>
-      </form>
-      <div className="flex gap-2">
-        <input
-          className="min-w-0 flex-1 rounded border border-stone-300 px-2 py-1.5 text-xs"
-          placeholder="回忆关键词"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
+    <div className="space-y-3">
+      <div className="flex items-center gap-1.5">
         <button
-          className="rounded border border-stone-300 px-3 py-1.5 text-xs text-stone-600"
-          onClick={async () => {
-            const result = query.trim()
-              ? await recallMemories(friendId, query.trim())
-              : await listMemories(friendId);
-            setItems(result.items);
+          className={`rounded-full border px-2.5 py-0.5 text-xs ${
+            view === "memories" ? "border-stone-700 text-stone-800" : "border-stone-300 text-stone-500"
+          }`}
+          onClick={() => setView("memories")}
+        >
+          记忆 {total}
+        </button>
+        <button
+          className={`rounded-full border px-2.5 py-0.5 text-xs ${
+            view === "events" ? "border-stone-700 text-stone-800" : "border-stone-300 text-stone-500"
+          }`}
+          onClick={() => {
+            setView("events");
+            void loadEvents();
           }}
         >
-          回忆
+          改动 {events.length}
         </button>
+        <span className="ml-1 text-[11px] text-stone-400">
+          {view === "events" ? "谁动过哪条记忆、旧值到新值" : "每层是什么意思，指上去有提示"}
+        </span>
       </div>
-      {error && <div ref={errorRef} role="alert" className="text-xs text-red-600">{error}</div>}
-      <div className="space-y-2">
-        {items.map((item) => (
-          <div key={item.id} className="rounded border border-stone-200 p-2">
-            <div className="text-xs text-stone-400">
-              {item.layer} · {item.kind}
+
+      {error && (
+        <div ref={errorRef} role="alert" className="text-xs text-red-600">
+          {error}
+        </div>
+      )}
+
+      {view === "events" ? (
+        <div className="space-y-2">
+          {eventsBusy && <p className="py-8 text-center text-xs text-stone-400">加载中…</p>}
+          {!eventsBusy && events.length === 0 && (
+            <p className="py-8 text-center text-xs text-stone-400">还没有改动记录</p>
+          )}
+          {events.map((event) => (
+            <div key={event.id} className="flex items-start gap-2 rounded border border-stone-200 p-2">
+              <span className="shrink-0 rounded-full border border-stone-300 px-1.5 text-[10px] text-stone-500">
+                {{ agent: "她", system: "系统", user: "你" }[event.actor] ?? event.actor}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm text-stone-800">{describeMemoryEvent(event)}</p>
+                {memoryEventText(event) && (
+                  <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-stone-400">
+                    {memoryEventText(event)}
+                  </p>
+                )}
+                <p className="mt-0.5 text-[10px] text-stone-400">{shortTime(event.created_at)}</p>
+              </div>
             </div>
-            <div className="mt-1 whitespace-pre-wrap text-sm text-stone-800">{item.content}</div>
-            <div className="mt-2 flex gap-2 text-xs">
-              <button
-                className="text-stone-500"
-                onClick={() => {
-                  setEditingId(item.id);
-                  setContent(item.content);
-                  setKind(item.kind);
-                  setLayer(item.layer);
-                  setError("");
-                  editorRef.current?.focus();
-                  editorRef.current?.scrollIntoView({ block: "center" });
-                }}
-              >
-                编辑
-              </button>
-              <button
-                className="text-red-500"
-                onClick={async () => {
-                  setError("");
-                  try {
-                    await deleteMemory(item.id);
-                    if (editingId === item.id) {
-                      setEditingId(null);
-                      setContent("");
-                    }
-                    await load();
-                  } catch (reason) {
-                    setError(String(reason));
-                  }
-                }}
-              >
-                删除
-              </button>
+          ))}
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center gap-2">
+            <input
+              className="min-w-0 flex-1 rounded border border-stone-300 px-2 py-1.5 text-xs"
+              placeholder="搜内容（比如「生日」「Rust」）"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            <div className="flex shrink-0 items-center gap-1 text-[11px] text-stone-500">
+              排
+              {MEMORY_SORTS.map((option) => (
+                <button
+                  key={option.key}
+                  className={`rounded-full border px-2 py-0.5 ${
+                    sort === option.key ? "border-stone-700 text-stone-800" : "border-stone-300 text-stone-500"
+                  }`}
+                  onClick={() => setSort(option.key)}
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
           </div>
-        ))}
-      </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              className={`rounded-full border px-2.5 py-0.5 text-xs ${
+                layer === "" ? "border-stone-700 text-stone-800" : "border-stone-300 text-stone-500"
+              }`}
+              onClick={() => setLayer("")}
+            >
+              全部 {allCount}
+            </button>
+            {MEMORY_LAYERS.map((key) => (
+              <button
+                key={key}
+                title={MEMORY_LAYER_HINT[key]}
+                className={`rounded-full border px-2.5 py-0.5 text-xs ${
+                  layer === key ? "border-stone-700 text-stone-800" : "border-stone-300 text-stone-500"
+                }`}
+                onClick={() => setLayer(key)}
+              >
+                {MEMORY_LAYER_LABEL[key]} {counts[key] ?? 0}
+              </button>
+            ))}
+          </div>
+
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void add();
+            }}
+          >
+            <input
+              className="min-w-0 flex-1 rounded border border-stone-300 px-2 py-1.5 text-sm"
+              placeholder="往它的记事本里写一条（它下次就会记得）"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+            <select
+              className="rounded border border-stone-300 px-2 py-1.5 text-xs"
+              value={draftLayer}
+              onChange={(event) => setDraftLayer(event.target.value)}
+            >
+              {MEMORY_LAYERS.map((key) => (
+                <option key={key} value={key}>
+                  {MEMORY_LAYER_LABEL[key]}
+                </option>
+              ))}
+            </select>
+            <button
+              className="rounded bg-stone-800 px-3 py-1.5 text-xs text-white disabled:opacity-40"
+              disabled={busy || !draft.trim()}
+            >
+              写入
+            </button>
+          </form>
+          {note && <p className="text-xs text-stone-500">{note}</p>}
+          {layer && <p className="text-[11px] text-stone-400">{MEMORY_LAYER_HINT[layer]}</p>}
+
+          <div className="space-y-2">
+            {loading && <p className="py-8 text-center text-xs text-stone-400">加载中…</p>}
+            {!loading && items.length === 0 && (
+              <p className="py-8 text-center text-xs text-stone-400">
+                {search || layer ? "这个条件下没有记忆" : "它现在还什么都不记得 —— 多聊聊，或者在上面写一条"}
+              </p>
+            )}
+            {!loading &&
+              items.map((memory) => (
+                <MemoryRow
+                  key={memory.id}
+                  memory={memory}
+                  onChanged={() => load(0, false)}
+                  onError={setError}
+                />
+              ))}
+            {!loading && hasMore && (
+              <button
+                className="w-full rounded border border-dashed border-stone-300 py-2 text-xs text-stone-500 disabled:opacity-40"
+                disabled={moreBusy}
+                onClick={() => {
+                  setMoreBusy(true);
+                  void load(items.length, true).finally(() => setMoreBusy(false));
+                }}
+              >
+                {moreBusy ? "加载中…" : `加载更多（还有 ${total - items.length} 条）`}
+              </button>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

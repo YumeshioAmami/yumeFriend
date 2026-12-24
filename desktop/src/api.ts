@@ -44,11 +44,25 @@ export type MoodUnit = {
 export type Memory = {
   id: string;
   friend_id: string;
-  kind: string;
+  tag: string;
   layer: string;
   content: string;
+  context: string | null;
   importance: number;
-  updated_at: string;
+  expires_at: string | null;
+  created_at: string;
+  refreshed_at: string;
+  updated_at: string | null;
+};
+
+export type MemoryEvent = {
+  id: string;
+  memory_id: string | null;
+  actor: string;
+  action: string;
+  before_json: string | null;
+  after_json: string | null;
+  created_at: string;
 };
 
 export type Schedule = {
@@ -247,11 +261,29 @@ export function testModel(data: {
   });
 }
 
-export function listMemories(friendId: string): Promise<ListResult<Memory>> {
-  return request(`/friends/${friendId}/memories`);
+export function listMemories(
+  friendId: string,
+  params: {
+    layer?: string;
+    tag?: string;
+    search?: string;
+    sort?: "recent" | "importance" | "created";
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<ListResult<Memory> & { total: number; layer_counts: Record<string, number> }> {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== "") query.set(key, String(value));
+  });
+  const suffix = query.size ? `?${query}` : "";
+  return request(`/friends/${friendId}/memories${suffix}`);
 }
 
-export function createMemory(friendId: string, data: Record<string, unknown>): Promise<Memory> {
+export function createMemory(
+  friendId: string,
+  data: Record<string, unknown>,
+): Promise<Memory & { merged: boolean }> {
   return request(`/friends/${friendId}/memories`, {
     method: "POST",
     body: JSON.stringify(data),
@@ -267,6 +299,10 @@ export function updateMemory(memoryId: string, data: Record<string, unknown>): P
 
 export function deleteMemory(memoryId: string): Promise<void> {
   return request(`/memories/${memoryId}`, { method: "DELETE" });
+}
+
+export function listMemoryEvents(friendId: string): Promise<ListResult<MemoryEvent>> {
+  return request(`/friends/${friendId}/memory-events`);
 }
 
 export function recallMemories(

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
@@ -33,7 +33,7 @@ class SummaryAddress(BaseModel):
 
 
 def as_utc(value: str) -> datetime:
-    return datetime.fromisoformat(value).astimezone(timezone.utc)
+    return datetime.fromisoformat(value).astimezone(UTC)
 
 
 async def rows(core: CoreClient, entity: str, **filters: str) -> list[dict[str, Any]]:
@@ -94,7 +94,7 @@ async def recent_overview(core: CoreClient, friend_id: str, now: datetime) -> st
 
 async def publish_summary(core: CoreClient, friend: dict[str, Any]) -> None:
     friend_id = friend["id"]
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     profile = (await core.read("expression", "style_profiles", {"friend_id": friend_id}, limit=1))["items"]
     lines = [f"伙伴：{friend['name']}"]
     for label, value in (
@@ -111,12 +111,12 @@ async def publish_summary(core: CoreClient, friend: dict[str, Any]) -> None:
 
 
 async def linked_summary_memories(core: CoreClient, friend_id: str) -> list[dict[str, Any]]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     items = []
     for link in await rows(core, LINKS, friend_id=friend_id):
         for item in await rows(core, MEMORIES, peer_id=link["peer_id"], remote_friend_id=link["remote_friend_id"]):
             if as_utc(item["expires_at"]) > now:
-                items.append({**item, "friend_id": friend_id, "kind": "fact", "layer": "short_term",
+                items.append({**item, "friend_id": friend_id, "tag": "normal", "layer": "short_term",
                               "importance": 0.5, "source": "yumeStudy"})
     return items
 
@@ -138,7 +138,7 @@ async def summaries(request: Request, peer_id: str) -> dict[str, Any]:
     core = request.app.state.core
     await find_peer(core, peer_id)
     grants = await granted_friend_ids(core, peer_id)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     links = {item["remote_friend_id"]: item["friend_id"] for item in await rows(core, LINKS, peer_id=peer_id)}
     outgoing = [item for item in await rows(core, ENTITY, origin_product_id=PRODUCT) if item["friend_id"] in grants]
     incoming = [dict(item, friend_id=links.get(item["remote_friend_id"]))
@@ -194,7 +194,7 @@ async def sync_summaries(request: Request, peer_id: str, address: SummaryAddress
         except (httpx.HTTPError, httpx.InvalidURL) as error:
             raise HTTPException(502, "未能从 yumeStudy 拉取摘要") from error
         active = {}
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for change in response.json()["changes"]:
             data = change["data"]
             if (change["module_id"] == MODULE and change["entity_type"] == ENTITY

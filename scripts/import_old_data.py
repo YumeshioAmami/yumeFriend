@@ -289,7 +289,6 @@ async def main() -> None:
         if message_count % 250 == 0:
             print(f"messages: {message_count}")
 
-    memory_kind = {"normal": "fact", "notebook": "note", "rp_play_style": "preference"}
     memories_seen = await existing("memory", "memories", ("id",))
     memories = list(old.execute("select * from memories where deleted_at is null"))
     for row in memories:
@@ -300,16 +299,14 @@ async def main() -> None:
             {
                 "id": row["id"],
                 "friend_id": row["friend_id"],
-                "kind": memory_kind.get(row["tag"], "note"),
+                "tag": row["tag"] if row["tag"] in {"normal", "notebook"} else "normal",
                 "layer": row["layer"],
                 "content": row["content"],
                 "context": row["context"],
                 "importance": row["importance"],
-                "confidence": 0.6,
-                "occurred_at": row["created_at"],
-                "source_message_ids_json": "[]",
                 "expires_at": row["expires_at"],
                 "created_at": row["created_at"],
+                "refreshed_at": row["refreshed_at"] or row["created_at"],
                 "updated_at": row["updated_at"] or row["created_at"],
             },
             memories_seen,
@@ -323,15 +320,13 @@ async def main() -> None:
             {
                 "id": row["id"],
                 "friend_id": row["friend_id"],
-                "kind": "insight",
+                "tag": "normal",
                 "layer": "long_term",
                 "content": row["summary"],
                 "context": row["meaning"],
                 "importance": row["importance"],
-                "confidence": row["confidence"],
-                "occurred_at": row["occurred_at"],
-                "source_message_ids_json": json_text(row["source_message_ids"], []),
                 "created_at": row["created_at"],
+                "refreshed_at": row["occurred_at"] or row["created_at"],
                 "updated_at": row["updated_at"] or row["created_at"],
             },
             memories_seen,

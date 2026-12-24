@@ -74,11 +74,31 @@ data class MessageSegment(
 data class Memory(
     val id: String,
     val friendId: String,
-    val kind: String,
+    val tag: String,
     val layer: String,
     val content: String,
     val importance: Double,
+    val context: String? = null,
     val expiresAt: String? = null,
+    val createdAt: String = "",
+    val refreshedAt: String = "",
+    val updatedAt: String? = null,
+)
+
+data class MemoryEvent(
+    val id: String,
+    val memoryId: String?,
+    val actor: String,
+    val action: String,
+    val beforeJson: String?,
+    val afterJson: String?,
+    val createdAt: String,
+)
+
+data class MemorySearchResult(
+    val items: List<Memory>,
+    val total: Int,
+    val layerCounts: Map<String, Int>,
 )
 
 data class Schedule(
@@ -429,29 +449,140 @@ class YumeRepository(
         )
     }
 
-    fun memories(friendId: String): List<Memory> = read(
+    private fun rawMemories(friendId: String): List<Memory> = read(
         "memory",
         "memories",
         mapOf("friend_id" to text(friendId)),
-    ).sortedByDescending { it.str("updated_at") }
-        .map {
-            Memory(
-                it.str("id"),
-                it.str("friend_id"),
-                it.str("kind"),
-                it.str("layer"),
-                it.str("content"),
-                it.dbl("importance"),
-                it.str("expires_at").ifBlank { null },
+    ).map { it.toMemory() }
+
+    fun memories(friendId: String): List<Memory> {
+        val now = Instant.now()
+        return rawMemories(friendId).filter { memory ->
+            memory.layer != "short_term" ||
+                memory.expiresAt?.let { MemoryEngine.parseTime(it)?.isAfter(now) } == true
+        }.sortedByDescending { it.refreshedAt }
+    }
+
+    fun purgeExpiredMemories(): Int {
+        val now = Instant.now()
+        val expired = read(
+            "memory",
+            "memories",
+            limit = 1_000_000,
+        ).map { it.toMemory() }.filter { memory ->
+            memory.layer == "short_term" &&
+                (MemoryEngine.parseTime(memory.expiresAt) ?: now) <= now
+        }
+        expired.forEach { memory ->
+            core.write(
+                WriteRequest(
+                    "memory",
+                    "memories",
+                    WriteOp.DELETE,
+                    buildJsonObject { put("id", text(memory.id)) },
+                ),
             )
         }
+        return expired.size
+    }
 
-    fun addMemory(friendId: String, content: String): Memory =
-        saveMemory(friendId, content, "fact", "user")
+    private fun JsonObject.toMemory(): Memory = Memory(
+        id = str("id"),
+        friendId = str("friend_id"),
+        tag = str("tag").ifBlank { "normal" },
+        layer = str("layer"),
+        content = str("content"),
+        importance = dbl("importance"),
+        context = str("context").ifBlank { null },
+        expiresAt = str("expires_at").ifBlank { null },
+        createdAt = str("created_at"),
+        refreshedAt = str("refreshed_at").ifBlank { str("created_at") },
+        updatedAt = str("updated_at").ifBlank { null },
+    )
 
-    private fun saveMemory(friendId: String, content: String, kind: String, actor: String): Memory {
+    fun addMemory(
+        friendId: String,
+        content: String,
+        layer: String = "pinned",
+        importance: Double = 0.5,
+        context: String? = null,
+    ): Memory = saveMemory(
+        friendId,
+        content = content,
+        tag = "notebook",
+        layer = layer,
+        context = context,
+        importance = importance,
+        actor = "user",
+    ).first
+
+    private fun saveMemory(
+        friendId: String,
+        content: String,
+        tag: String,
+        layer: String,
+        context: String?,
+        importance: Double,
+        actor: String,
+    ): Pair<Memory, Boolean> {
+        val body = content.trim()
+        require(body.isNotEmpty()) { "记忆内容不能为空" }
+        require(tag in MemoryEngine.TAGS) { "非法 tag：$tag" }
+        require(layer in MemoryEngine.LAYERS) { "非法 layer：$layer" }
+        val scoreValue = importance.coerceIn(0.0, 1.0)
+        val sameLayer = rawMemories(friendId)
+            .filter { it.layer == layer }
+            .sortedByDescending { it.createdAt }
+            .take(MemoryEngine.DEDUP_WINDOW)
+        var best: Memory? = null
+        var bestScore = 0.0
+        for (candidate in sameLayer) {
+            val score = MemoryEngine.similarity(candidate.content, body)
+            if (score > bestScore) {
+                best = candidate
+                bestScore = score
+            }
+        }
+        val stamp = now()
+        if (best != null && bestScore >= MemoryEngine.DEDUP_THRESHOLD) {
+            val mergedImportance = maxOf(best.importance, scoreValue)
+            val after = write(
+                "memory",
+                "memories",
+                WriteOp.UPDATE,
+                buildJsonObject {
+                    put("id", text(best.id))
+                    put("content", text(body))
+                    put("importance", number(mergedImportance))
+                    put("refreshed_at", text(stamp))
+                    put("updated_at", text(stamp))
+                    if (!context.isNullOrBlank()) put("context", text(context))
+                },
+            )!!
+            memoryEvent(
+                friendId,
+                best.id,
+                "system",
+                "update",
+                buildJsonObject {
+                    put("content", text(best.content))
+                    put("importance", number(best.importance))
+                },
+                buildJsonObject {
+                    put("content", text(body))
+                    put("importance", number(mergedImportance))
+                    put("reason", text("dedup_merge"))
+                },
+            )
+            return after.toMemory() to true
+        }
+
         val id = UUID.randomUUID().toString()
-        val now = now()
+        val expiry = if (layer == "short_term") {
+            Instant.now().plusSeconds(MemoryEngine.SHORT_TERM_DAYS * 24 * 60 * 60).toString()
+        } else {
+            null
+        }
         val record = write(
             "memory",
             "memories",
@@ -459,48 +590,65 @@ class YumeRepository(
             buildJsonObject {
                 put("id", text(id))
                 put("friend_id", text(friendId))
-                put("kind", text(kind))
-                put("layer", text("long_term"))
-                put("content", text(content))
-                put("importance", number(0.6))
-                put("confidence", number(0.6))
-                put("source_message_ids_json", text("[]"))
+                put("tag", text(tag))
+                put("layer", text(layer))
+                put("content", text(body))
+                put("context", context?.let(::text) ?: JsonNull)
+                put("importance", number(scoreValue))
+                put("expires_at", expiry?.let(::text) ?: JsonNull)
+                put("created_at", text(stamp))
+                put("refreshed_at", text(stamp))
             },
         )!!
-        write(
-            "memory",
-            "memory_events",
-            WriteOp.CREATE,
-            buildJsonObject {
-                put("id", text(UUID.randomUUID().toString()))
-                put("friend_id", text(friendId))
-                put("memory_id", text(id))
-                put("actor", text(actor))
-                put("action", text("create"))
-                put("after_json", text(record.toString()))
-                put("created_at", text(now))
-            },
-        )
-        return Memory(id, friendId, kind, "long_term", content, 0.6)
+        memoryEvent(friendId, id, actor, "create", null, record)
+        return record.toMemory() to false
     }
 
-    fun updateMemory(memory: Memory, content: String) {
+    fun updateMemory(
+        memory: Memory,
+        content: String = memory.content,
+        importance: Double = memory.importance,
+        layer: String = memory.layer,
+    ): Memory {
         val before = read(
             "memory",
             "memories",
             mapOf("id" to text(memory.id)),
             1,
         ).firstOrNull()
+        val body = content.trim()
+        require(body.isNotEmpty()) { "记忆内容不能为空" }
+        require(layer in MemoryEngine.LAYERS) { "非法 layer：$layer" }
+        val scoreValue = importance.coerceIn(0.0, 1.0)
+        val patch = buildJsonObject {
+            put("id", text(memory.id))
+            if (body != memory.content) put("content", text(body))
+            if (scoreValue != memory.importance) put("importance", number(scoreValue))
+            if (layer != memory.layer) {
+                put("layer", text(layer))
+                if (layer == "short_term") {
+                    put(
+                        "expires_at",
+                        text(Instant.now().plusSeconds(MemoryEngine.SHORT_TERM_DAYS * 24 * 60 * 60).toString()),
+                    )
+                } else {
+                    put("expires_at", JsonNull)
+                }
+            }
+        }
+        if (patch.size <= 1) return memory
+        val changed = buildJsonObject {
+            patch.forEach { (key, value) -> put(key, value) }
+            put("updated_at", text(now()))
+        }
         val after = write(
             "memory",
             "memories",
             WriteOp.UPDATE,
-            buildJsonObject {
-                put("id", text(memory.id))
-                put("content", text(content))
-            },
-        )
-        memoryEvent(memory.friendId, memory.id, "update", before, after)
+            changed,
+        )!!
+        memoryEvent(memory.friendId, memory.id, "user", "update", before, after)
+        return after.toMemory()
     }
 
     fun deleteMemory(memory: Memory) {
@@ -511,30 +659,79 @@ class YumeRepository(
             1,
         ).firstOrNull()
         write("memory", "memories", WriteOp.DELETE, buildJsonObject { put("id", text(memory.id)) })
-        memoryEvent(memory.friendId, memory.id, "delete", before, null)
+        memoryEvent(
+            memory.friendId,
+            memory.id,
+            "user",
+            "delete",
+            before,
+            buildJsonObject { put("deleted", bool(true)) },
+        )
     }
 
     fun recallMemories(friendId: String, query: String): List<Memory> {
-        val now = Instant.now()
-        val all = memories(friendId).filter {
-            it.layer != "short_term" || it.expiresAt?.let { expiry -> Instant.parse(expiry) > now } == true
+        val all = memories(friendId)
+        val terms = query.split(Regex("[\\s，。、！？!?,.;:：；]+")).filter { it.isNotBlank() }
+        if (terms.isEmpty()) return emptyList()
+        val strict = all.filter { memory ->
+            terms.any { term -> memory.content.contains(term, ignoreCase = true) }
+        }.sortedByDescending { MemoryEngine.memoryScore(it) }
+        if (strict.size >= 10) return strict.take(10)
+        val seen = strict.map { it.id }.toSet()
+        val rest = all.filter {
+            it.id !in seen && it.layer in setOf("pinned", "permanent", "long_term")
+        }.sortedByDescending { it.refreshedAt }
+        return (strict + rest).take(10)
+    }
+
+    fun searchMemories(
+        friendId: String,
+        layer: String? = null,
+        search: String? = null,
+        sort: String = "recent",
+        limit: Int = 50,
+        offset: Int = 0,
+    ): MemorySearchResult {
+        val all = memories(friendId)
+        val counts = MemoryEngine.LAYERS.associateWith { key -> all.count { it.layer == key } }
+        val filtered = all.filter { memory ->
+            (layer.isNullOrBlank() || memory.layer == layer) &&
+                (search.isNullOrBlank() || memory.content.contains(search, ignoreCase = true))
+        }.let { items ->
+            when (sort) {
+                "importance" -> items.sortedByDescending { it.importance }
+                "created" -> items.sortedByDescending { it.createdAt }
+                else -> items.sortedByDescending { it.refreshedAt }
+            }
         }
-        val terms = query.split(Regex("[\\s,，。！？!?；;]+")).filter { it.length >= 2 }
-        val hits = all.filter { memory ->
-            terms.any { memory.content.contains(it, ignoreCase = true) }
-        }
-        val pinned = all.filter { it.layer == "pinned" }
-        val important = all
-            .filter { it.layer == "permanent" || it.layer == "long_term" }
-            .sortedByDescending { it.importance }
-            .take(8)
-        return pinned + (hits + important).distinctBy { it.id }
-            .filter { it.layer != "pinned" }.take(20)
+        return MemorySearchResult(
+            items = filtered.drop(offset).take(limit),
+            total = filtered.size,
+            layerCounts = counts,
+        )
+    }
+
+    fun memoryEvents(friendId: String): List<MemoryEvent> = read(
+        "memory",
+        "memory_events",
+        mapOf("friend_id" to text(friendId)),
+        500,
+    ).sortedByDescending { it.str("created_at") }.map {
+        MemoryEvent(
+            id = it.str("id"),
+            memoryId = it.str("memory_id").ifBlank { null },
+            actor = it.str("actor"),
+            action = it.str("action"),
+            beforeJson = it.str("before_json").ifBlank { null },
+            afterJson = it.str("after_json").ifBlank { null },
+            createdAt = it.str("created_at"),
+        )
     }
 
     private fun memoryEvent(
         friendId: String,
         memoryId: String,
+        actor: String,
         action: String,
         before: JsonObject?,
         after: JsonObject?,
@@ -547,7 +744,7 @@ class YumeRepository(
                 put("id", text(UUID.randomUUID().toString()))
                 put("friend_id", text(friendId))
                 put("memory_id", text(memoryId))
-                put("actor", text("user"))
+                put("actor", text(actor))
                 put("action", text(action))
                 put("before_json", before?.let { text(it.toString()) } ?: JsonNull)
                 put("after_json", after?.let { text(it.toString()) } ?: JsonNull)
@@ -1046,7 +1243,8 @@ class YumeRepository(
         try {
             val config = llmConfig() ?: error("请先在设置里填写模型")
             val memoryText = if (featureEnabled("feature_memory_enabled")) {
-                recallMemories(friend.id, userText).joinToString("\n") { "- ${it.content}" }
+                MemoryEngine.selectMemories(memories(friend.id), focusText = userText)
+                    .joinToString("\n") { MemoryEngine.formatMemoryLine(it) }
             } else {
                 ""
             }
@@ -1063,7 +1261,10 @@ class YumeRepository(
                 append("你是「${friend.name}」。\n")
                 append(friend.personality)
                 if (friend.customInstructions.isNotBlank()) append("\n${friend.customInstructions}")
-                if (memoryText.isNotBlank()) append("\n\n你记得：\n$memoryText")
+                if (memoryText.isNotBlank()) append("\n\n你记得的事：\n$memoryText")
+                if (featureEnabled("feature_memory_enabled")) {
+                    append("\n\n记忆规矩：\n${MemoryEngine.LAYER_DECISION_RULES}\n\n${MemoryEngine.LAYER_EDIT_RULES}")
+                }
                 if (knowledgeText.isNotBlank()) append("\n\n你手头的资料：\n$knowledgeText")
             }
             history.forEach { messages += it.role to it.content }
@@ -1095,7 +1296,8 @@ class YumeRepository(
         config: LlmConfig,
     ) {
         try {
-            val known = memories(friendId).map { it.content }.toMutableSet()
+            val existing = memories(friendId)
+            val known = existing.map { it.content }.toMutableSet()
             val dialogue = history.takeLast(20)
                 .joinToString("\n") { (role, content) -> "$role: $content" } +
                 "\nassistant: $assistantContent"
@@ -1103,10 +1305,13 @@ class YumeRepository(
                 config,
                 listOf(
                     "system" to (
-                        "从对话里提取值得长期记住的事实、偏好或约定。" +
+                        "从对话里提取值得记住的事实、偏好、计划或约定。" +
                             "只返回 JSON 数组，每项格式 " +
-                            "{\"content\":\"...\",\"kind\":\"fact|preference|promise|experience|insight\"}。" +
-                            "没有可记的就返回 []。不要编造。"
+                            "{\"content\":\"...\",\"layer\":\"pinned|permanent|long_term|short_term\",\"importance\":0.5}。" +
+                            "没有可记的就返回 []。不要编造。\n\n" +
+                            MemoryEngine.LAYER_DECISION_RULES +
+                            "\n\n【它已经记过这些了，不要重复输出】\n" +
+                            existing.take(80).joinToString("\n") { "- ${it.content}" }.ifBlank { "（无）" }
                         ),
                     "user" to dialogue,
                 ),
@@ -1120,10 +1325,13 @@ class YumeRepository(
                 val item = items.optJSONObject(index) ?: continue
                 val content = item.optString("content").trim()
                 if (content.isBlank() || content in known) continue
-                val kind = item.optString("kind")
-                    .takeIf { it in setOf("fact", "preference", "promise", "experience", "insight") }
-                    ?: "fact"
-                saveMemory(friendId, content, kind, "agent")
+                val layer = item.optString("layer").takeIf { it in MemoryEngine.LAYERS } ?: "long_term"
+                val importance = if (item.has("importance") && !item.isNull("importance")) {
+                    item.optDouble("importance", 0.6).coerceIn(0.0, 1.0)
+                } else {
+                    0.6
+                }
+                saveMemory(friendId, content, "normal", layer, null, importance, "agent")
                 known += content
             }
         } catch (_: Exception) {

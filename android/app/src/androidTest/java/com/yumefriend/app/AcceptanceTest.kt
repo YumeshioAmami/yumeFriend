@@ -108,11 +108,24 @@ class AcceptanceTest {
     fun migratesLegacyEventsWithoutLosingHistoryAndSyncsTheirDeletion() {
         core.close()
         SQLiteDatabase.deleteDatabase(database)
+        val oldMemoryColumns = mapOf(
+            "id" to "TEXT", "friend_id" to "TEXT", "kind" to "TEXT", "layer" to "TEXT",
+            "content" to "TEXT", "context" to "TEXT", "importance" to "REAL",
+            "confidence" to "REAL", "occurred_at" to "TEXT",
+            "source_message_ids_json" to "TEXT", "expires_at" to "TEXT",
+            "last_recalled_at" to "TEXT", "created_at" to "TEXT", "updated_at" to "TEXT",
+            "deleted_at" to "TEXT", "origin_device_id" to "TEXT", "origin_product_id" to "TEXT",
+        )
         val legacy = modules.map { loaded ->
             if (loaded.manifest.moduleId !in setOf("memory", "schedule")) loaded else loaded.copy(
                 manifest = loaded.manifest.copy(
                     entities = loaded.manifest.entities.map {
-                        if (it.name.endsWith("_events")) it.copy(columns = it.columns - "deleted_at") else it
+                        when {
+                            loaded.manifest.moduleId == "memory" && it.name == "memories" ->
+                                it.copy(columns = oldMemoryColumns)
+                            it.name.endsWith("_events") -> it.copy(columns = it.columns - "deleted_at")
+                            else -> it
+                        }
                     },
                     migrations = loaded.manifest.migrations.filter { it.version == 1 },
                 ),
@@ -131,9 +144,10 @@ class AcceptanceTest {
                 core.write(WriteRequest("memory", "memories", WriteOp.CREATE, buildJsonObject {
                     put("id", "memory-record")
                     put("friend_id", "f")
-                    put("kind", "fact")
+                    put("tag", "normal")
                     put("layer", "long_term")
                     put("content", "kept history")
+                    put("refreshed_at", "2026-12-01T00:00:00Z")
                 }))
                 core.write(WriteRequest("memory", "memories", WriteOp.DELETE, buildJsonObject { put("id", "memory-record") }))
                 assertEquals(1, core.read(ReadRequest(module, entity)).items.size)
@@ -146,21 +160,43 @@ class AcceptanceTest {
     }
 
     @Test
-    fun recallsAllPinnedAndFiltersExpiredShortTermMemories() {
+    fun memorySelectionAndRecallFollowLayersAndFreshness() {
         repeat(525) { index ->
-            write("memory", "memories", "friend_id" to "f", "kind" to "fact",
-                "layer" to "pinned", "content" to "pinned-$index")
+            write("memory", "memories", "friend_id" to "f", "tag" to "normal",
+                "layer" to "pinned", "content" to "pinned-$index", "refreshed_at" to "2026-12-01T00:00:00Z")
         }
-        write("memory", "memories", "friend_id" to "f", "kind" to "fact",
-            "layer" to "short_term", "content" to "needle expired", "expires_at" to "2000-01-01T00:00:00Z")
-        write("memory", "memories", "friend_id" to "f", "kind" to "fact",
-            "layer" to "short_term", "content" to "needle fresh", "expires_at" to "2099-01-01T00:00:00Z")
-        write("memory", "memories", "friend_id" to "other", "kind" to "fact",
-            "layer" to "pinned", "content" to "other friend")
+        write("memory", "memories", "friend_id" to "f", "tag" to "normal",
+            "layer" to "short_term", "content" to "needle expired", "expires_at" to "2000-01-01T00:00:00Z",
+            "refreshed_at" to "2026-12-01T00:00:00Z")
+        write("memory", "memories", "friend_id" to "f", "tag" to "normal",
+            "layer" to "short_term", "content" to "needle fresh", "expires_at" to "2099-01-01T00:00:00Z",
+            "refreshed_at" to "2026-12-01T00:00:00Z")
+        write("memory", "memories", "friend_id" to "other", "tag" to "normal",
+            "layer" to "pinned", "content" to "other friend", "refreshed_at" to "2026-12-01T00:00:00Z")
+        val alive = repo.memories("f")
+        assertFalse(alive.any { it.content == "needle expired" || it.friendId == "other" })
+        val selected = MemoryEngine.selectMemories(alive, focusText = "needle")
+        assertEquals(200, selected.count { it.layer == "pinned" })
+        assertFalse(selected.any { it.layer == "short_term" })
         val recalled = repo.recallMemories("f", "needle")
-        assertEquals(525, recalled.count { it.layer == "pinned" })
+        assertEquals(10, recalled.size)
         assertTrue(recalled.any { it.content == "needle fresh" })
         assertFalse(recalled.any { it.content == "needle expired" || it.friendId == "other" })
+    }
+
+    @Test
+    fun memoriesDedupWithinLayerAndWriteSystemEvent() = runBlocking {
+        val friend = repo.createFriend("记忆去重", "", "")
+        val first = repo.addMemory(friend.id, "用户叫小明", "permanent", 0.5)
+        val merged = repo.addMemory(friend.id, "用户叫 小明。", "permanent", 0.8)
+        assertEquals(first.id, merged.id)
+        assertEquals("用户叫 小明。", merged.content)
+        assertEquals(0.8, merged.importance, 0.001)
+        val otherLayer = repo.addMemory(friend.id, "用户叫 小明。", "long_term", 0.5)
+        assertTrue(otherLayer.id != first.id)
+        assertTrue(repo.memoryEvents(friend.id).any {
+            it.actor == "system" && it.action == "update" && it.afterJson?.contains("dedup_merge") == true
+        })
     }
 
     @Test
@@ -308,7 +344,8 @@ class AcceptanceTest {
         try {
             repo.createPeer("p", "yumeFriend", "other", "test", "unknown", "secret")
             repo.grant("p", GrantRequest("memory", null, "read"))
-            write("memory", "memories", "friend_id" to "f", "kind" to "fact", "layer" to "long_term", "content" to "allowed")
+            write("memory", "memories", "friend_id" to "f", "tag" to "normal", "layer" to "long_term",
+                "content" to "allowed", "refreshed_at" to "2026-12-01T00:00:00Z")
             write("chat", "messages", "friend_id" to "f", "role" to "user", "kind" to "chat", "content" to "private", "proactive" to 0, "status" to "completed")
             for ((requested, expected) in listOf("[\"chat\"]" to 0, "[\"memory\",\"chat\"]" to 1, "[]" to 1)) {
                 val connection = URL("http://127.0.0.1:${AndroidSyncRuntime.PORT}/peer/v1/pull").openConnection() as HttpURLConnection

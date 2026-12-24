@@ -15,9 +15,10 @@ from PIL import ImageGrab
 from pydantic import BaseModel
 
 from yumefriend import DATA_DIR
+from yumefriend import memory as memory_service
 from yumefriend.assets import save_asset
 from yumefriend.core import CoreClient
-from yumefriend.features import memory_event, recall_memories, schedule_event
+from yumefriend.features import schedule_event
 from yumefriend.media import generate_image_asset
 
 router = APIRouter(prefix="/api/v1")
@@ -126,14 +127,17 @@ TOOL_SPECS = {
         "type": "function",
         "function": {
             "name": "save_memory",
-            "description": "保存一条长期记忆或约定。",
+            "description": "保存一条记忆；按记忆规矩选择层级。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "content": {"type": "string"},
-                    "kind": {"type": "string"},
-                    "layer": {"type": "string"},
+                    "layer": {
+                        "type": "string",
+                        "enum": ["pinned", "permanent", "long_term", "short_term"],
+                    },
                     "importance": {"type": "number"},
+                    "context": {"type": "string"},
                 },
                 "required": ["content"],
             },
@@ -164,8 +168,10 @@ TOOL_SPECS = {
                 "properties": {
                     "memory_id": {"type": "string"},
                     "content": {"type": "string"},
-                    "kind": {"type": "string"},
-                    "layer": {"type": "string"},
+                    "layer": {
+                        "type": "string",
+                        "enum": ["pinned", "permanent", "long_term", "short_term"],
+                    },
                     "importance": {"type": "number"},
                 },
                 "required": ["memory_id"],
@@ -534,58 +540,41 @@ async def execute_tool(
             target.unlink()
         return {"path": str(target.relative_to(WORKSPACE))}, []
     if name == "save_memory":
-        result = await core.write(
-            "memory",
-            "memories",
-            "create",
-            {
-                "friend_id": friend_id,
-                "kind": str(arguments.get("kind") or "note"),
-                "layer": str(arguments.get("layer") or "long_term"),
-                "content": str(arguments.get("content") or ""),
-                "importance": float(arguments.get("importance") or 0.5),
-                "confidence": 0.5,
-                "source_message_ids_json": "[]",
-            },
+        record, merged = await memory_service.save(
+            core,
+            "agent",
+            friend_id,
+            content=str(arguments.get("content") or ""),
+            tag="normal",
+            layer=str(arguments.get("layer") or "long_term"),
+            context=str(arguments.get("context") or "") or None,
+            importance=float(arguments.get("importance") or 0.5),
         )
-        record = result["record"]
-        await memory_event(core, friend_id, record["id"], "create", after=record, actor="agent")
-        return record, []
+        return {**record, "merged": merged}, []
     if name == "recall_memory":
         query = str(arguments.get("query") or "")
         limit = int(arguments.get("limit") or 10)
-        return {"items": await recall_memories(core, friend_id, query, limit)}, []
-    if name in {"update_memory", "delete_memory"}:
-        memory_id = str(arguments.get("memory_id") or "")
-        before_result = await core.read(
-            "memory",
-            "memories",
-            filter={"id": memory_id},
-            limit=1,
+        return {"items": await memory_service.recall(core, friend_id, query, limit=limit)}, []
+    if name == "update_memory":
+        record = await memory_service.update(
+            core,
+            "agent",
+            str(arguments.get("memory_id") or ""),
+            friend_id=friend_id,
+            content=str(arguments["content"]) if "content" in arguments else None,
+            importance=float(arguments["importance"]) if "importance" in arguments else None,
+            layer=str(arguments["layer"]) if "layer" in arguments else None,
         )
-        if not before_result.get("items"):
-            raise ValueError("memory not found")
-        before = before_result["items"][0]
-        if before.get("friend_id") != friend_id:
-            raise ValueError("memory not found")
-        if name == "delete_memory":
-            await core.write("memory", "memories", "delete", {"id": memory_id})
-            await memory_event(core, friend_id, memory_id, "delete", before, actor="agent")
-            return {"id": memory_id, "deleted": True}, []
-        patch = {
-            key: arguments[key]
-            for key in ("content", "kind", "layer", "importance")
-            if key in arguments
-        }
-        result = await core.write(
-            "memory",
-            "memories",
-            "update",
-            {"id": memory_id, **patch},
-        )
-        record = result["record"]
-        await memory_event(core, friend_id, memory_id, "update", before, record, actor="agent")
         return record, []
+    if name == "delete_memory":
+        memory_id = str(arguments.get("memory_id") or "")
+        await memory_service.delete(
+            core,
+            "agent",
+            memory_id,
+            friend_id=friend_id,
+        )
+        return {"id": memory_id, "deleted": True}, []
     if name == "add_schedule":
         result = await core.write(
             "schedule",

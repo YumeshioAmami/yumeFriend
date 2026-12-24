@@ -10,10 +10,6 @@ import org.json.JSONObject
 import java.io.File
 
 object LegacyImport {
-    private val memoryKinds = setOf(
-        "fact", "preference", "promise", "experience", "insight", "correction", "note",
-    )
-
     fun run(
         dbFile: File,
         create: (String, String, JsonObject) -> Unit,
@@ -92,22 +88,25 @@ object LegacyImport {
                 )
             }
             eachRow(it, "memories") { row ->
-                val tag = row.string("tag") ?: "note"
+                val tag = row.string("tag") ?: "normal"
+                val memoryTag = if (tag in setOf("normal", "notebook")) tag else "normal"
                 create(
                     "memory",
                     "memories",
                     buildJsonObject {
                         put("id", text(row.string("id")))
                         put("friend_id", text(row.string("friend_id")))
-                        put("kind", text(if (tag in memoryKinds) tag else "note"))
+                        put("tag", text(memoryTag))
                         put("layer", text(row.string("layer") ?: "long_term"))
                         put("content", text(row.string("content") ?: ""))
                         putIf("context", row.string("context"))
                         put("importance", number(row.double("importance") ?: 0.5))
-                        put("confidence", number(0.5))
-                        put("source_message_ids_json", text("[]"))
                         putIf("expires_at", row.string("expires_at"))
                         putIf("created_at", row.string("created_at"))
+                        put(
+                            "refreshed_at",
+                            text(row.string("refreshed_at") ?: row.string("created_at") ?: ""),
+                        )
                         putIf("updated_at", row.string("updated_at"))
                         putIf("deleted_at", row.string("deleted_at"))
                     },

@@ -55,6 +55,9 @@ class YumeApp : Application() {
                 acquire()
             }
         AndroidSyncRuntime.start(this, repository, deviceId)
-        CoroutineScope(Dispatchers.IO).launch { ScheduleAlarms.refresh(this@YumeApp) }
+        CoroutineScope(Dispatchers.IO).launch {
+            repository.purgeExpiredMemories()
+            ScheduleAlarms.refresh(this@YumeApp)
+        }
     }
 }

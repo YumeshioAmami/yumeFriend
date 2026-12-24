@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
+from yumefriend import memory as memory_service
 from yumefriend.core import CoreClient
 from yumefriend.study_summary import linked_summary_memories
 
@@ -75,27 +75,13 @@ async def load_prompt_context(
         limit=10,
     )
 
-    now = datetime.now().astimezone()
-    memory_items = memories.get("items", []) + await linked_summary_memories(core, friend_id)
-    pinned = [item for item in memory_items if item.get("layer") == "pinned"]
-    long_term = sorted(
-        [
-            item
-            for item in memory_items
-            if item.get("layer") in {"permanent", "long_term"}
-            and item.get("expires_at") is None
-        ],
-        key=lambda item: float(item.get("importance", 0)),
-        reverse=True,
-    )[:12]
-    short_term = [
-        item
-        for item in memory_items
-        if item.get("layer") == "short_term"
-        and item.get("expires_at")
-        and parse_time(item["expires_at"]) > now
-    ]
-    memory_lines = [f"- {item.get('content', '')}" for item in pinned + long_term + short_term]
+    linked = await linked_summary_memories(core, friend_id)
+    selected = memory_service.select_memories(
+        memories.get("items", []),
+        focus_text=query or None,
+        extra_memories=linked,
+    )
+    memory_lines = [memory_service.format_memory_line(item) for item in selected]
 
     schedule_items = sorted(
         [
@@ -169,11 +155,6 @@ def format_state(item: dict[str, Any]) -> str:
             continue
         lines.append(f"- {label}: {value}")
     return "\n".join(lines)
-
-
-def parse_time(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value)
-    return parsed.astimezone() if parsed.tzinfo is None else parsed
 
 
 def style_text(raw: str) -> str:

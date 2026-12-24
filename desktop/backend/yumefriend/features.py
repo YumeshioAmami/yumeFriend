@@ -4,35 +4,26 @@ import json
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
+from yumefriend import memory as memory_service
 from yumefriend.core import CoreClient
-from yumefriend.study_summary import linked_summary_memories
 
 router = APIRouter(prefix="/api/v1")
 
 
 class MemoryDraft(BaseModel):
     content: str
-    kind: str = "note"
-    layer: str = "long_term"
+    layer: str = "pinned"
     context: str | None = None
     importance: float = 0.5
-    confidence: float = 0.5
-    occurred_at: str | None = None
-    expires_at: str | None = None
 
 
 class MemoryPatch(BaseModel):
     content: str | None = None
-    kind: str | None = None
     layer: str | None = None
-    context: str | None = None
     importance: float | None = None
-    confidence: float | None = None
-    occurred_at: str | None = None
-    expires_at: str | None = None
 
 
 class RecallRequest(BaseModel):
@@ -100,31 +91,6 @@ def now_utc() -> str:
     return datetime.now().astimezone().isoformat()
 
 
-async def memory_event(
-    client: CoreClient,
-    friend_id: str,
-    memory_id: str | None,
-    action: str,
-    before: dict[str, Any] | None = None,
-    after: dict[str, Any] | None = None,
-    *,
-    actor: str = "user",
-) -> None:
-    await client.write(
-        "memory",
-        "memory_events",
-        "create",
-        {
-            "friend_id": friend_id,
-            "memory_id": memory_id,
-            "actor": actor,
-            "action": action,
-            "before_json": json.dumps(before, ensure_ascii=False) if before else None,
-            "after_json": json.dumps(after, ensure_ascii=False) if after else None,
-        },
-    )
-
-
 async def schedule_event(
     client: CoreClient,
     friend_id: str,
@@ -162,71 +128,67 @@ async def read_one(
 
 
 @router.get("/friends/{friend_id}/memories")
-async def list_memories(request: Request, friend_id: str) -> dict[str, Any]:
-    result = await core(request).read_all(
-        "memory",
-        "memories",
-        filter={"friend_id": friend_id},
-        limit=500,
+async def list_memories(
+    request: Request,
+    friend_id: str,
+    layer: str | None = None,
+    tag: str | None = None,
+    search: str | None = None,
+    sort: str = "recent",
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    items, total, counts = await memory_service.search(
+        core(request),
+        friend_id,
+        layer=layer,
+        tag=tag,
+        text=search,
+        sort=sort,
+        limit=limit,
+        offset=offset,
     )
-    items = sorted(result.get("items", []), key=lambda item: item.get("updated_at", ""), reverse=True)
-    return {"items": items, "next_cursor": None}
+    return {"items": items, "total": total, "layer_counts": counts, "next_cursor": None}
 
 
 @router.post("/friends/{friend_id}/memories")
 async def create_memory(request: Request, friend_id: str, draft: MemoryDraft) -> dict[str, Any]:
-    client = core(request)
-    result = await client.write(
-        "memory",
-        "memories",
-        "create",
-        {
-            "friend_id": friend_id,
-            "kind": draft.kind,
-            "layer": draft.layer,
-            "content": draft.content,
-            "context": draft.context,
-            "importance": draft.importance,
-            "confidence": draft.confidence,
-            "occurred_at": draft.occurred_at,
-            "expires_at": draft.expires_at,
-            "source_message_ids_json": "[]",
-        },
+    record, merged = await memory_service.save(
+        core(request),
+        "user",
+        friend_id,
+        content=draft.content,
+        tag="notebook",
+        layer=draft.layer,
+        context=draft.context,
+        importance=draft.importance,
     )
-    record = result["record"]
-    await memory_event(client, friend_id, record["id"], "create", after=record)
-    return record
+    return {**record, "merged": merged}
 
 
 @router.get("/memories/{memory_id}")
 async def get_memory(request: Request, memory_id: str) -> dict[str, Any]:
-    return await read_one(core(request), "memory", "memories", memory_id)
+    return await memory_service.read_one(core(request), memory_id)
 
 
 @router.patch("/memories/{memory_id}")
 async def update_memory(request: Request, memory_id: str, draft: MemoryPatch) -> dict[str, Any]:
-    client = core(request)
-    before = await read_one(client, "memory", "memories", memory_id)
     patch = draft.model_dump(exclude_unset=True, exclude_none=True)
     if not patch:
-        return before
-    result = await client.write(
-        "memory",
-        "memories",
-        "update",
-        {"id": memory_id, **patch},
+        return await memory_service.read_one(core(request), memory_id)
+    return await memory_service.update(
+        core(request),
+        "user",
+        memory_id,
+        content=patch.get("content"),
+        importance=patch.get("importance"),
+        layer=patch.get("layer"),
     )
-    record = result["record"]
-    await memory_event(client, before["friend_id"], memory_id, "update", before, record)
-    return record
 
 
 @router.delete("/memories/{memory_id}", status_code=204)
 async def delete_memory(request: Request, memory_id: str) -> Response:
-    client = core(request)
-    before = await read_one(client, "memory", "memories", memory_id)
-    await client.write("memory", "memories", "delete", {"id": memory_id})
-    await memory_event(client, before["friend_id"], memory_id, "delete", before)
+    await memory_service.delete(core(request), "user", memory_id)
     return Response(status_code=204)
 
 
@@ -236,27 +198,8 @@ async def recall_memory(
     friend_id: str,
     draft: RecallRequest,
 ) -> dict[str, Any]:
-    items = await recall_memories(core(request), friend_id, draft.query, draft.limit)
+    items = await memory_service.recall(core(request), friend_id, draft.query, limit=draft.limit)
     return {"items": items, "next_cursor": None}
-
-
-async def recall_memories(
-    client: CoreClient, friend_id: str, query: str, limit: int,
-) -> list[dict[str, Any]]:
-    result = await client.read_all("memory", "memories", filter={"friend_id": friend_id})
-    memory_items = result["items"] + await linked_summary_memories(client, friend_id)
-    query = query.casefold()
-    items = [item for item in memory_items if query in item.get("content", "").casefold()
-             or query in (item.get("context") or "").casefold()]
-    items.sort(key=lambda item: (float(item.get("importance", 0)), item.get("updated_at", "")), reverse=True)
-    items = items[:max(1, limit)]
-    for item in items:
-        if item.get("source") == "yumeStudy":
-            continue
-        item["last_recalled_at"] = now_utc()
-        await client.write("memory", "memories", "update",
-                           {"id": item["id"], "last_recalled_at": item["last_recalled_at"]})
-    return items
 
 
 @router.get("/memories/{memory_id}/events")
@@ -265,9 +208,15 @@ async def memory_events(request: Request, memory_id: str) -> dict[str, Any]:
         "memory",
         "memory_events",
         filter={"memory_id": memory_id},
-        limit=200,
+        limit=500,
     )
     items = sorted(result.get("items", []), key=lambda item: item.get("created_at", ""))
+    return {"items": items, "next_cursor": None}
+
+
+@router.get("/friends/{friend_id}/memory-events")
+async def friend_memory_events(request: Request, friend_id: str) -> dict[str, Any]:
+    items = await memory_service.list_events(core(request), friend_id, limit=200)
     return {"items": items, "next_cursor": None}
 
 

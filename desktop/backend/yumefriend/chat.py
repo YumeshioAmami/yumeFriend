@@ -9,6 +9,7 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from yumefriend import RESOURCES_DIR
+from yumefriend import memory as memory_service
 from yumefriend.assets import asset_data_url
 from yumefriend.context import PromptContext, style_text
 from yumefriend.core import CoreClient
@@ -293,6 +294,10 @@ def build_prompt(
             "· 只输出说出口的话。"
         ),
         section("你记得的事", context.memories),
+        section(
+            "记忆规矩",
+            f"{memory_service.LAYER_DECISION_RULES}\n\n{memory_service.LAYER_EDIT_RULES}",
+        ),
         section("你手头的资料", context.knowledge),
         section("你记着的日程", context.schedules),
         section("你还惦记着的一件事", context.thought),
@@ -593,13 +598,8 @@ async def extract_memories(
     assistant_content: str,
 ) -> None:
     try:
-        existing = await core.read_all(
-            "memory",
-            "memories",
-            filter={"friend_id": friend_id},
-            limit=500,
-        )
-        known = {item.get("content", "") for item in existing.get("items", [])}
+        existing = await memory_service.list_alive(core, friend_id)
+        known = {item.get("content", "") for item in existing}
         dialogue = "\n".join(
             f"{item.get('role')}: {item.get('content', '')}"
             for item in history[-20:]
@@ -612,10 +612,13 @@ async def extract_memories(
                 {
                     "role": "system",
                     "content": (
-                        "从对话里提取值得长期记住的事实、偏好或约定。"
+                        "从对话里提取值得记住的事实、偏好、计划或约定。"
                         "只返回 JSON 数组，每项格式 "
-                        '{"content":"...","kind":"fact|preference|promise|experience|insight"}。'
-                        "没有可记的就返回 []。不要编造。"
+                        '{"content":"...","layer":"pinned|permanent|long_term|short_term","importance":0.5}。'
+                        "没有可记的就返回 []。不要编造。\n\n"
+                        + memory_service.LAYER_DECISION_RULES
+                        + "\n\n【它已经记过这些了，不要重复输出】\n"
+                        + ("\n".join(f"- {item.get('content', '')}" for item in existing[:80]) or "（无）")
                     ),
                 },
                 {"role": "user", "content": dialogue},
@@ -632,38 +635,21 @@ async def extract_memories(
             content = str(item.get("content", "")).strip()
             if not content or content in known:
                 continue
-            kind = item.get("kind") if item.get("kind") in {
-                "fact",
-                "preference",
-                "promise",
-                "experience",
-                "insight",
-            } else "note"
-            memory = await core.write(
-                "memory",
-                "memories",
-                "create",
-                {
-                    "friend_id": friend_id,
-                    "kind": kind,
-                    "layer": "long_term",
-                    "content": content,
-                    "importance": 0.6,
-                    "confidence": 0.6,
-                    "source_message_ids_json": "[]",
-                },
-            )
-            await core.write(
-                "memory",
-                "memory_events",
-                "create",
-                {
-                    "friend_id": friend_id,
-                    "memory_id": memory["record"]["id"],
-                    "actor": "agent",
-                    "action": "create",
-                    "after_json": json.dumps(memory["record"], ensure_ascii=False),
-                },
+            layer = item.get("layer")
+            if layer not in memory_service.VALID_LAYERS:
+                layer = "long_term"
+            try:
+                importance = float(item.get("importance", 0.6))
+            except (TypeError, ValueError):
+                importance = 0.6
+            await memory_service.save(
+                core,
+                "agent",
+                friend_id,
+                content=content,
+                tag="normal",
+                layer=layer,
+                importance=importance,
             )
             known.add(content)
     except Exception:  # noqa: BLE001

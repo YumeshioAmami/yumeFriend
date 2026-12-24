@@ -19,6 +19,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from yumefriend import DATA_DIR, __version__
+from yumefriend import memory as memory_service
 from yumefriend.assets import asset_data_url, cleanup_audio_assets
 from yumefriend.assets import router as assets_router
 from yumefriend.chat import (
@@ -94,6 +95,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.tasks = set()
     app.state.reply_tasks = {}
     await seed_default_visuals(core)
+    await memory_service.purge_expired(core)
     logger.info("yumeFriend backend started")
     reminder = asyncio.create_task(reminder_loop(core))
     life = asyncio.create_task(life_loop(core))
@@ -304,6 +306,7 @@ async def life_loop(core: CoreClient) -> None:
 async def cleanup_voice_loop(core: CoreClient) -> None:
     while True:
         try:
+            await memory_service.purge_expired(core)
             await cleanup_voice_once(core)
         except Exception:  # noqa: BLE001
             logger.exception("语音清理失败")

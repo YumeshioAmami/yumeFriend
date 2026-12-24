@@ -77,6 +77,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -155,6 +156,59 @@ private enum class ChatPanel(val title: String) {
     SCHEDULE("日程"),
     KNOWLEDGE("知识"),
 }
+
+private val MEMORY_LAYERS = listOf(
+    "pinned" to "钉住",
+    "permanent" to "永久",
+    "long_term" to "长期",
+    "short_term" to "短期",
+)
+
+private val MEMORY_SORTS = listOf(
+    "recent" to "最近提起",
+    "importance" to "重要度",
+    "created" to "写入时间",
+)
+
+private fun memoryLayerLabel(value: String): String =
+    MEMORY_LAYERS.firstOrNull { it.first == value }?.second ?: value
+
+private fun memorySortLabel(value: String): String =
+    MEMORY_SORTS.firstOrNull { it.first == value }?.second ?: value
+
+private fun memoryTime(value: String?): String =
+    value.orEmpty().replace("T", " ").take(16)
+
+private fun memoryEventJson(raw: String?): JSONObject? =
+    raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+private fun describeMemoryEvent(event: MemoryEvent): String {
+    val before = memoryEventJson(event.beforeJson)
+    val after = memoryEventJson(event.afterJson)
+    if (event.action == "create") return "记下了一条新记忆"
+    if (event.action == "delete") return "删掉了一条记忆"
+    val parts = mutableListOf<String>()
+    val beforeLayer = before?.optString("layer").orEmpty()
+    val afterLayer = after?.optString("layer").orEmpty()
+    if (beforeLayer.isNotBlank() && afterLayer.isNotBlank() && beforeLayer != afterLayer) {
+        parts += "层：${memoryLayerLabel(beforeLayer)} → ${memoryLayerLabel(afterLayer)}"
+    }
+    val beforeContent = before?.optString("content").orEmpty()
+    val afterContent = after?.optString("content").orEmpty()
+    if (afterContent.isNotBlank() && beforeContent != afterContent) {
+        parts += if (after?.optString("reason") == "dedup_merge") "内容：去重合并（换成了新说法）" else "改了内容"
+    }
+    if (before?.has("importance") == true && after?.has("importance") == true &&
+        before.optDouble("importance") != after.optDouble("importance")
+    ) {
+        parts += "重要度 ${before.optDouble("importance")} → ${after.optDouble("importance")}"
+    }
+    return parts.joinToString(" · ").ifBlank { "改了这条记忆" }
+}
+
+private fun memoryEventText(event: MemoryEvent): String =
+    memoryEventJson(event.afterJson)?.optString("content").orEmpty()
+        .ifBlank { memoryEventJson(event.beforeJson)?.optString("content").orEmpty() }
 
 @Composable
 private fun YumeRoot(repository: YumeRepository) {
@@ -1259,71 +1313,333 @@ private fun openUrl(context: android.content.Context, url: String) {
 }
 
 @Composable
-private fun MemoryPanel(repository: YumeRepository, friendId: String) {
-    val editor = remember { FocusRequester() }
-    var shown by remember { mutableStateOf(repository.memories(friendId)) }
-    var content by remember { mutableStateOf("") }
-    var editing by remember { mutableStateOf<Memory?>(null) }
-    var query by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf("") }
-    fun reset() {
-        content = ""
-        editing = null
-    }
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(content, { content = it }, Modifier.weight(1f).focusRequester(editor), label = {
-                Text(if (editing == null) "新记忆" else "编辑记忆")
-            })
-            TextButton(
-                enabled = content.isNotBlank(),
-                onClick = {
-                    error = ""
-                    try {
-                        val current = editing
-                        if (current == null) repository.addMemory(friendId, content.trim())
-                        else repository.updateMemory(current, content.trim())
-                        reset()
-                        shown = repository.memories(friendId)
-                    } catch (failure: Exception) {
-                        error = failure.message ?: "保存记忆失败"
-                    }
-                },
-            ) { Text(if (editing == null) "添加" else "保存") }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(query, { query = it }, Modifier.weight(1f), label = { Text("回忆关键词") })
-            TextButton(onClick = {
-                error = ""
-                try {
-                    shown = if (query.isBlank()) repository.memories(friendId) else repository.recallMemories(friendId, query)
-                } catch (failure: Exception) {
-                    error = failure.message ?: "回忆失败"
+private fun MemoryRow(
+    repository: YumeRepository,
+    memory: Memory,
+    onChanged: () -> Unit,
+    onError: (String) -> Unit,
+) {
+    var editing by remember(memory.id) { mutableStateOf(false) }
+    var content by remember(memory.id) { mutableStateOf(memory.content) }
+    var importance by remember(memory.id) { mutableStateOf(memory.importance) }
+    var layerMenu by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (editing) {
+                OutlinedTextField(
+                    content,
+                    { content = it },
+                    Modifier.fillMaxWidth(),
+                    label = { Text("记忆内容") },
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("重要度", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = importance.toFloat(),
+                        onValueChange = { importance = it.toDouble() },
+                        valueRange = 0f..1f,
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    )
+                    Text("%.1f".format(importance), style = MaterialTheme.typography.bodySmall)
                 }
-            }) { Text("回忆") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = content.isNotBlank(),
+                        onClick = {
+                            try {
+                                repository.updateMemory(memory, content.trim(), importance, memory.layer)
+                                editing = false
+                                onChanged()
+                            } catch (failure: Exception) {
+                                onError(failure.message ?: "保存记忆失败")
+                            }
+                        },
+                    ) { Text("保存") }
+                    TextButton(onClick = {
+                        content = memory.content
+                        importance = memory.importance
+                        editing = false
+                    }) { Text("取消") }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(memory.content, Modifier.weight(1f))
+                    TextButton(onClick = {
+                        content = memory.content
+                        importance = memory.importance
+                        editing = true
+                    }) { Text("改") }
+                    TextButton(onClick = {
+                        try {
+                            repository.deleteMemory(memory)
+                            onChanged()
+                        } catch (failure: Exception) {
+                            onError(failure.message ?: "删除记忆失败")
+                        }
+                    }) { Text("删") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        TextButton(onClick = { layerMenu = true }) {
+                            Text(memoryLayerLabel(memory.layer))
+                        }
+                        DropdownMenu(expanded = layerMenu, onDismissRequest = { layerMenu = false }) {
+                            MEMORY_LAYERS.forEach { (value, label) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = {
+                                    layerMenu = false
+                                    if (value != memory.layer) {
+                                        try {
+                                            repository.updateMemory(
+                                                memory,
+                                                memory.content,
+                                                memory.importance,
+                                                value,
+                                            )
+                                            onChanged()
+                                        } catch (failure: Exception) {
+                                            onError(failure.message ?: "修改层级失败")
+                                        }
+                                    }
+                                })
+                            }
+                        }
+                    }
+                    if (memory.tag == "notebook") {
+                        Text(
+                            "我告诉它的",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        "近 ${memoryTime(memory.refreshedAt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryPanel(repository: YumeRepository, friendId: String) {
+    val scope = rememberCoroutineScope()
+    var showEvents by remember { mutableStateOf(false) }
+    var items by remember { mutableStateOf<List<Memory>>(emptyList()) }
+    var total by remember { mutableStateOf(0) }
+    var layerCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var events by remember { mutableStateOf<List<MemoryEvent>>(emptyList()) }
+    var layer by remember { mutableStateOf<String?>(null) }
+    var search by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf("recent") }
+    var sortMenu by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var draftLayer by remember { mutableStateOf("pinned") }
+    var draftMenu by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var moreBusy by remember { mutableStateOf(false) }
+    var refresh by remember { mutableStateOf(0) }
+
+    fun reload() {
+        refresh += 1
+    }
+
+    LaunchedEffect(friendId, layer, search, sort, refresh) {
+        delay(220)
+        try {
+            val page = repository.searchMemories(
+                friendId,
+                layer = layer,
+                search = search,
+                sort = sort,
+                limit = 50,
+                offset = 0,
+            )
+            items = page.items
+            total = page.total
+            layerCounts = page.layerCounts
+            error = ""
+        } catch (failure: Exception) {
+            error = failure.message ?: "读取记忆失败"
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(showEvents, refresh) {
+        if (showEvents) {
+            try {
+                events = repository.memoryEvents(friendId)
+                error = ""
+            } catch (failure: Exception) {
+                error = failure.message ?: "读取改动失败"
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { showEvents = false }) {
+                Text("记忆 $total", color = if (!showEvents) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = { showEvents = true }) {
+                Text("改动 ${events.size}", color = if (showEvents) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-        LazyColumn(Modifier.weight(1f).padding(top = 8.dp)) {
-            items(shown, key = { it.id }) { memory ->
-                Card(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(memory.content, Modifier.weight(1f))
-                        TextButton(onClick = {
-                            error = ""
-                            editing = memory
-                            content = memory.content
-                            editor.requestFocus()
-                        }) { Text("改") }
-                        TextButton(onClick = {
-                            error = ""
-                            try {
-                                repository.deleteMemory(memory)
-                                if (editing?.id == memory.id) reset()
-                                shown = repository.memories(friendId)
-                            } catch (failure: Exception) {
-                                error = failure.message ?: "删除记忆失败"
+        if (showEvents) {
+            LazyColumn(Modifier.weight(1f)) {
+                items(events, key = { it.id }) { event ->
+                    Card(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                        Column(Modifier.padding(10.dp)) {
+                            val actor = when (event.actor) {
+                                "agent" -> "她"
+                                "system" -> "系统"
+                                "user" -> "你"
+                                else -> event.actor
                             }
-                        }) { Text("删") }
+                            Text("$actor · ${describeMemoryEvent(event)}")
+                            val body = memoryEventText(event)
+                            if (body.isNotBlank()) {
+                                Text(
+                                    body,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                memoryTime(event.createdAt),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            OutlinedTextField(
+                search,
+                { search = it },
+                Modifier.fillMaxWidth(),
+                label = { Text("搜内容") },
+                singleLine = true,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("排", style = MaterialTheme.typography.bodySmall)
+                Box {
+                    TextButton(onClick = { sortMenu = true }) { Text(memorySortLabel(sort)) }
+                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        MEMORY_SORTS.forEach { (value, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                sort = value
+                                sortMenu = false
+                            })
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val filters = listOf(null to "全部 ${layerCounts.values.sum()}") +
+                    MEMORY_LAYERS.map { (value, label) -> value to "$label ${layerCounts[value] ?: 0}" }
+                filters.forEach { (value, label) ->
+                    val selected = layer == value
+                    Text(
+                        label,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                            )
+                            .clickable { layer = value }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    draft,
+                    { draft = it },
+                    Modifier.weight(1f),
+                    label = { Text("写一条记忆") },
+                    singleLine = true,
+                )
+                Box {
+                    TextButton(onClick = { draftMenu = true }) { Text(memoryLayerLabel(draftLayer)) }
+                    DropdownMenu(expanded = draftMenu, onDismissRequest = { draftMenu = false }) {
+                        MEMORY_LAYERS.forEach { (value, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                draftLayer = value
+                                draftMenu = false
+                            })
+                        }
+                    }
+                }
+                Button(
+                    enabled = draft.isNotBlank(),
+                    onClick = {
+                        try {
+                            repository.addMemory(friendId, draft.trim(), draftLayer)
+                            draft = ""
+                            reload()
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "保存记忆失败"
+                        }
+                    },
+                ) { Text("写入") }
+            }
+            LazyColumn(Modifier.weight(1f)) {
+                if (loading) item { Text("加载中…", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (!loading && items.isEmpty()) {
+                    item {
+                        Text(
+                            if (search.isNotBlank() || layer != null) "这个条件下没有记忆" else "它现在还什么都不记得",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                items(items, key = { it.id }) { memory ->
+                    MemoryRow(
+                        repository = repository,
+                        memory = memory,
+                        onChanged = ::reload,
+                        onError = { error = it },
+                    )
+                }
+                if (!loading && items.size < total) {
+                    item {
+                        TextButton(
+                            enabled = !moreBusy,
+                            onClick = {
+                                moreBusy = true
+                                scope.launch {
+                                    try {
+                                        val page = repository.searchMemories(
+                                            friendId,
+                                            layer = layer,
+                                            search = search,
+                                            sort = sort,
+                                            limit = 50,
+                                            offset = items.size,
+                                        )
+                                        items = items + page.items
+                                        total = page.total
+                                        layerCounts = page.layerCounts
+                                    } catch (failure: Exception) {
+                                        error = failure.message ?: "加载更多失败"
+                                    } finally {
+                                        moreBusy = false
+                                    }
+                                }
+                            },
+                        ) { Text(if (moreBusy) "加载中…" else "加载更多（还有 ${total - items.size} 条）") }
                     }
                 }
             }
