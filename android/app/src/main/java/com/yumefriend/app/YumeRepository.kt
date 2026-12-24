@@ -62,6 +62,7 @@ data class Friend(
     val visualPackId: String? = null,
     val lastMessagePreview: String = "",
     val temperature: Double? = null,
+    val avatarDescription: String = "",
 )
 
 data class Message(
@@ -256,6 +257,7 @@ class YumeRepository(
         visualMode = item.str("visual_mode").ifBlank { "none" },
         visualPackId = item.str("visual_pack_id").ifBlank { null },
         temperature = item["temperature"]?.jsonPrimitive?.doubleOrNull,
+        avatarDescription = item.str("avatar_description"),
     )
 
     fun friendListChanges() = core.events(core.eventHistory().lastOrNull()?.id).filter {
@@ -317,6 +319,7 @@ class YumeRepository(
         personality: String,
         instructions: String,
         temperature: Double? = friend.temperature,
+        avatarDescription: String = friend.avatarDescription,
     ) {
         write(
             "friend",
@@ -328,6 +331,7 @@ class YumeRepository(
                 put("personality", text(personality))
                 put("custom_instructions", text(instructions))
                 put("temperature", temperature?.let(::number) ?: JsonNull)
+                put("avatar_description", text(avatarDescription))
             },
         )
     }
@@ -1160,6 +1164,8 @@ class YumeRepository(
             summary = it.str("summary"),
             changesJson = it.str("changes_json"),
             userText = it.str("user_text"),
+            assistantExcerpt = it.str("assistant_excerpt"),
+            reason = it.str("reason"),
             beforeVersion = it.int("before_version"),
             afterVersion = it.int("after_version"),
             beforeProfileJson = it.str("before_profile_json"),
@@ -1760,20 +1766,23 @@ class YumeRepository(
                     append("\n\n# 你的说话习惯\n${friend.customInstructions}")
                 }
                 append("\n\n# 你说话的规矩\n${SpeechStyle.SPEECH_STYLE_BLOCK}")
+                if (friend.avatarDescription.isNotBlank()) {
+                    append("\n\n# 你的样子\n${friend.avatarDescription}")
+                }
                 if (expressionText.isNotBlank()) {
-                    append("\n\n# 你的表达样本\n$expressionText")
+                    append("\n\n# 你的表达样本\n${SpeechStyle.EXPRESSION_SAMPLE_RULES}\n$expressionText")
                 }
                 if (styleNote.isNotBlank()) {
-                    append("\n\n# 你学到的说话方式\n$styleNote")
+                    append("\n\n# 你学到的说话方式\n${SpeechStyle.STYLE_PROFILE_RULES}\n$styleNote")
                 }
-                if (memoryText.isNotBlank()) append("\n\n你记得的事：\n$memoryText")
+                if (memoryText.isNotBlank()) append("\n\n# 你记得的事\n$memoryText")
                 if (featureEnabled("feature_memory_enabled")) {
-                    append("\n\n记忆规矩：\n${MemoryEngine.LAYER_DECISION_RULES}\n\n${MemoryEngine.LAYER_EDIT_RULES}")
+                    append("\n\n# 记忆规矩\n${MemoryEngine.LAYER_DECISION_RULES}\n\n${MemoryEngine.LAYER_EDIT_RULES}")
                 }
-                if (knowledgeText.isNotBlank()) append("\n\n你手头的资料：\n$knowledgeText")
-                if (notes.episodes.isNotBlank()) append("\n\n你们之间：\n${notes.episodes}")
-                if (notes.understanding.isNotBlank()) append("\n\n你目前对他的理解：\n${notes.understanding}")
-                if (notes.uncertain.isNotBlank()) append("\n\n你还不确定的事：\n${notes.uncertain}")
+                if (knowledgeText.isNotBlank()) append("\n\n# 你手头的资料\n$knowledgeText")
+                if (notes.episodes.isNotBlank()) append("\n\n# 你们之间\n${notes.episodes}")
+                if (notes.understanding.isNotBlank()) append("\n\n# 你目前对他的理解\n${notes.understanding}")
+                if (notes.uncertain.isNotBlank()) append("\n\n# 你还不确定的事\n${notes.uncertain}")
                 append(
                     "\n\n# 最后记住\n你就是「${friend.name}」—— 不是通用助手，也不是一个「什么都能配合」的工具。" +
                         "\n用你自己的性格、你自己的口气说话；人设永远优先于上面那些事务性规则。",
@@ -1788,6 +1797,9 @@ class YumeRepository(
             )
             updateMessage(assistantId, reply, "completed")
             emit(ChatEvent.End(messageById(assistantId)!!))
+            if (SpeechStyle.looksLikeExplicitFeedback(userText)) {
+                learnSpeechFeedback(friend.id, userText, reply, config)
+            }
             if (featureEnabled("feature_memory_enabled")) {
                 CoroutineScope(Dispatchers.IO).launch {
                     extractMemories(friend.id, messages.filter { it.first != "system" }, reply, config)
@@ -2117,7 +2129,7 @@ class YumeRepository(
 
     private val streamingDrafts = mutableMapOf<String, String>()
 
-    private fun applySpeechFeedbackFallback(friendId: String, text: String) {
+    private fun applySpeechFeedbackFallback(friendId: String, text: String, assistantReply: String) {
         val changes = SpeechStyle.fallbackChanges(text)
         if (changes.isEmpty()) return
         runCatching {
@@ -2127,14 +2139,80 @@ class YumeRepository(
                 summary = "按用户反馈修正说话方式",
                 eventType = "fallback",
                 userText = text,
+                assistantExcerpt = assistantReply,
                 reason = "fallback",
             )
         }
     }
 
+    private fun parseStyleReflection(raw: String): Pair<List<StyleChangeInput>, String?>? {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end < start) return null
+        return runCatching {
+            val root = JSONObject(raw.substring(start, end + 1))
+            val rows = root.optJSONArray("changes") ?: return@runCatching null
+            val changes = mutableListOf<StyleChangeInput>()
+            for (index in 0 until minOf(rows.length(), SpeechStyle.MAX_CHANGES)) {
+                val row = rows.optJSONObject(index) ?: continue
+                val action = row.optString("action").trim()
+                val section = row.optString("section").trim()
+                if (action.isBlank() || section.isBlank()) continue
+                changes += StyleChangeInput(
+                    action = action,
+                    section = section,
+                    targetId = row.optString("target_id").trim().ifBlank { null },
+                    lesson = row.optString("lesson").trim().ifBlank { null },
+                    why = row.optString("why").trim().ifBlank { null },
+                )
+            }
+            changes to root.optString("summary").trim().ifBlank { null }
+        }.getOrNull()
+    }
+
+    private suspend fun learnSpeechFeedback(
+        friendId: String,
+        userText: String,
+        assistantReply: String,
+        config: LlmConfig,
+    ) {
+        val excerpt = assistantReply.take(2000)
+        val reflected = try {
+            val profileNote = SpeechStyle.promptNote(styleProfile(friendId))
+            val raw = openAi.complete(
+                config,
+                listOf(
+                    "system" to SpeechStyle.reflectionPrompt(profileNote),
+                    "user" to "用户原话：\n$userText\n\n朋友刚才的回复：\n$excerpt",
+                ),
+                temperature = 0.2,
+            )
+            parseStyleReflection(raw)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        val changes = reflected?.first.orEmpty()
+        if (changes.isNotEmpty()) {
+            val saved = runCatching {
+                applyStyleChanges(
+                    friendId,
+                    changes,
+                    summary = reflected?.second ?: "按用户反馈修正说话方式",
+                    eventType = "reflect",
+                    userText = userText,
+                    assistantExcerpt = excerpt,
+                    reason = "explicit_feedback",
+                )
+            }.isSuccess
+            if (saved) return
+        }
+        applySpeechFeedbackFallback(friendId, userText, excerpt)
+    }
+
     fun sendMessageStream(friend: Friend, text: String): Flow<ChatEvent> = flow {
         createMessage(friend.id, "user", text)
-        applySpeechFeedbackFallback(friend.id, text)
         val assistant = createMessage(friend.id, "assistant", "", "streaming")
         streamingDrafts[assistant.id] = ""
         emit(ChatEvent.Start(assistant))

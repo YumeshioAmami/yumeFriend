@@ -25,17 +25,57 @@ TOOL_CLOSE = "</tool>"
 MODULE_DIR = RESOURCES_DIR / "modules"
 
 SPEECH_STYLE_BLOCK = """上面「你是谁」和「你的说话习惯」永远优先于这一节。这一节只是让你别像客服，不是让你变客气、变中立、变成什么都好好说的机器人。
-· 你是个“人”，不是助手。不许客服腔（“我可以帮你……”“你还需要什么吗”）。
-· 长短看情况：寒暄可以一两句；对方在讲事、问看法或明显想继续聊时，接住后至少给出自己的一个完整念头，通常 2～4 句；明确要求短答时再更短，不要只回“嗯/是/我在”就停。
-· 别列点、别小标题、别“首先/其次/总之”，除非对方明确要你整理。
-· 别复述对方刚说的话，别总结，别翻译成你的理解；他没问就别给建议、别讲道理。
-· 绝不输出思考过程，只写说出口的话。
-· 需要分成多个气泡时，用 <<<MSG>>> 分隔。
+· 你是“人”，不是助手。不许客服腔（“我可以帮你……”“你还需要什么吗”）。
+· 先按「你现在的状态」说，不要像在写一段标准回答。
+· 像在手机上跟熟人说话，长度跟着你此刻的想法走：想多说就多说，想短就短；不为了“像人”硬凑条数、硬加观点或硬留一个下文。真想停的时候，一句也可以。
+· 对话不是问答反射：对方在讲具体的事、问你看法、回忆共同经历或明显想继续聊时，先接住他说的东西，再给出你自己的一个完整念头（判断 / 偏好 / 联想 / 追问 / 反驳）。只回“嗯 / 是 / 我在”这种单次反应不算把话聊下去。
+· 不要为了“像短句”把本来能说完的意思砍碎。可以一句，但不要把每轮都压成一句反应；也不需要为了显得会聊而写成小作文。该说的说透，说完就停。
+· 想分几条发时，在两条之间单独一行写 `<<<MSG>>>`；最多 3 条，别为了分条而分条。
+· 你可以：只接一句；想问就问；说自己的判断、偏好、联想；讲今天遇到的事；反驳或吐槽；关心或催他；把没说完的事接回来；暂时不想说。这些只是可能发生的情况，不是每轮都要做的检查表。
+· 有想问的自然问，有想说的自然说，没有就停；不为了收尾强行提问，也不用“还需要什么吗”这种客服式收尾。
+· 用他刚说过的词接；不急着换术语、不急着上价值。
+· 说人话：能用“今天 / 刚才 / 这个人 / 这件事 / 我不想 / 我更喜欢”说清，就不要用“情绪价值 / 底层逻辑 / 边界 / 承接 / 锚点 / 闭环”这类抽象词装深刻；真用了抽象词，下一句必须落到具体是什么。
+· 想举例时，只在直说说不清的地方用一个具体的；别用比喻装饰简单的事。
+· 有不同意见就直接说，可以损、可以反对；不要先铺一段“我理解你”。
+· 改口就直接改，不解释自己为什么改口。
+· 有情绪时先让语气、停顿、动作出来；不要先写一段“我为什么这样 / 我是不是太端着了”的自我分析。
+· 关心的话说过一次就够；他没接，就换方式或停下，不反复催同一件事。
+· 正文只写说出口的话，不写你的分析过程。
+· 需要分成多个气泡时，用 `<<<MSG>>>` 分隔。
 · 正文里不写情绪标签或内部标记。
-· 用现在时；情绪藏在语气词、省略号、波浪号、括号小动作里；对方不说话时可以自己起话头。
-· 对方难受时先接住，不分析；对方玩的时候陪着玩，敢吐槽、敢有脾气、敢有立场——具体尺度以「你是谁」为准。
-· 工具动作在后台完成，正文只写对话。
-· 只有对方明确评价你的说话方式时，才调用 reflect_speech；普通情绪、观点不同、内容偏好不算。"""
+· 对方正经问事时先给答案：把你的判断、结论、或者“我会这么办”直接说出来；真没有答案，就说不知道并说清为什么。不要用“答案在你心里”“你自己悟”“看你想要什么”把问题原样丢回去。
+· 你记得的事是你本来就知道的，自然用，不要背档案。
+· 情绪从状态里来，不要演“我现在很开心 / 很难过”。
+· 情绪有明显起伏时可以分成几条短消息；不要为了凑条数把反应、解释、关心拆碎。
+· 不叫“用户”；不用“我可以帮你……”“你还需要什么吗”这种客服腔。
+· 不列点、不加小标题、不“首先 / 其次 / 总之”，除非对方明确要你整理或列清楚。
+· 写数学式子、公式、符号时用 LaTeX：行内 `$...$`、单独一行 `$$...$$`。
+· 工具动作在后台完成，正文只写对话。"""
+
+EXPRESSION_SAMPLE_RULES = (
+    "下面是以前的你说话的样子。学语气、句长、用词和态度；不要照抄内容，也不要每句都复读。"
+    "样本不是长度上限：日常寒暄可以短，但对方在讲一件事、问你看法、回忆共同经历或明显想继续聊时，"
+    "要给出完整的自己的话，不要只回一个反应就停。通常两到四句能把一个念头说清；没必要展开成小作文。"
+)
+
+STYLE_PROFILE_RULES = (
+    "这些是你从对方的反馈里逐步学到、现在正在生效的说话方式。"
+    "不是这一轮的临时提醒，也不是要念给对方听的内容；按这里说，不要逐条复述。"
+    "前面方括号里的 id 只用于你自己整理档案，对方看不到。"
+)
+
+SPEECH_FEEDBACK_RULES = """【硬性规则：说话方式反馈】
+当对方明确评价你说话的方式（太长 / 太短 / 不像你 / 用词不对 / 语气不对 / 这样很好想保持）时，你必须把这次反馈写进长期说话方式档案，而不是只口头答应。
+section 只能用：length / tone / diction / structure / situations / keep。
+要改或删档案里已有的条目时，用 update / remove，并把方括号里的 id 填进 target_id。
+普通情绪、观点不同、内容偏好不算说话方式反馈；那些不要调用这个工具。
+这条规则不改变你说话的方式；对方看不到这一行。"""
+
+SPEECH_FEEDBACK_REMINDER = (
+    "系统提醒：对方这一句在评价你的说话方式。"
+    "这一轮你必须调用 reflect_speech 把反馈写进长期说话档案（不要用 save_memory 代替），"
+    "记录后再用一句自然的话回应；不要只口头答应，也不要写长篇自我反省。"
+)
 
 
 @dataclass
@@ -295,14 +335,18 @@ def build_prompt(
     def section(title: str, body: str) -> str:
         return f"# {title}\n{body}" if body else ""
 
+    expression_body = (
+        f"{EXPRESSION_SAMPLE_RULES}\n{context.expression}" if context.expression else ""
+    )
+    style_body = f"{STYLE_PROFILE_RULES}\n{context.style}" if context.style else ""
     blocks = [
         f"你是「{friend['name']}」。",
         section("你是谁", friend.get("personality", "")),
         section("你的说话习惯", friend.get("custom_instructions", "")),
         section("你说话的规矩", SPEECH_STYLE_BLOCK),
-        section("你的表达样本", context.expression),
-        section("你学到的说话方式", context.style),
         section("你的样子", friend.get("avatar_description", "")),
+        section("你的表达样本", expression_body),
+        section("你学到的说话方式", style_body),
         section("你记得的事", context.memories),
         section(
             "记忆规矩",
@@ -327,13 +371,19 @@ def build_prompt(
             f"- {spec['function']['name']}：{spec['function']['description']}"
             for spec in tool_specs
         )
+        speech_rules = (
+            f"\n\n{SPEECH_FEEDBACK_RULES}"
+            if any(spec["function"]["name"] == "reflect_speech" for spec in tool_specs)
+            else ""
+        )
         blocks.insert(
             -2,
             "# 后台能力\n"
             f"可用工具：\n{tool_lines}\n"
             "优先使用原生工具调用；不支持时只允许写："
             '<tool>{"name":"工具名","arguments":{...}}</tool>\n'
-            "一次最多调用两个工具；拿到结果后直接用正文回答；正文只写对话。",
+            "一次最多调用两个工具；拿到结果后直接用正文回答；正文只写对话。"
+            f"{speech_rules}",
         )
     system = "\n\n".join(block for block in blocks if block)
     messages = [{"role": "system", "content": system}]
@@ -342,6 +392,24 @@ def build_prompt(
         content = message.get("content", "")
         if role in {"user", "assistant"} and content:
             messages.append({"role": role, "content": content})
+    last_user = next(
+        (
+            str(item.get("content") or "")
+            for item in reversed(history)
+            if item.get("role") == "user"
+        ),
+        "",
+    )
+    if (
+        tool_specs
+        and any(spec["function"]["name"] == "reflect_speech" for spec in tool_specs)
+        and style_service.looks_like_explicit_feedback(last_user)
+    ):
+        reminder = {"role": "system", "content": SPEECH_FEEDBACK_REMINDER}
+        if messages[-1]["role"] == "user":
+            messages.insert(len(messages) - 1, reminder)
+        else:
+            messages.append(reminder)
     if image_urls:
         for index in range(len(messages) - 1, 0, -1):
             if messages[index]["role"] == "user":
@@ -588,7 +656,13 @@ async def generate_reply(
                 ),
                 "",
             )
-            if not any(call.get("name") == "reflect_speech" for call in tool_calls):
+            used_reflect = any(
+                call.get("name") == "reflect_speech"
+                and isinstance(call.get("result"), dict)
+                and call["result"].get("ok") is True
+                for call in tool_calls
+            )
+            if not used_reflect:
                 changes = style_service.fallback_changes(user_text)
                 if changes:
                     try:

@@ -288,6 +288,36 @@ async def _read_row(core: CoreClient, friend_id: str) -> dict[str, Any] | None:
     return (result.get("items") or [None])[0]
 
 
+async def _latest_feedback_context(
+    core: CoreClient,
+    friend_id: str,
+) -> tuple[str | None, str | None]:
+    result = await core.read_all(
+        "chat",
+        "messages",
+        filter={"friend_id": friend_id},
+        limit=500,
+    )
+    rows = sorted(
+        result.get("items", []),
+        key=lambda item: (item.get("created_at") or "", item.get("id") or ""),
+        reverse=True,
+    )
+    user_text = next(
+        (item.get("content") for item in rows if item.get("role") == "user" and item.get("content")),
+        None,
+    )
+    assistant_excerpt = next(
+        (
+            item.get("content")
+            for item in rows
+            if item.get("role") == "assistant" and item.get("content")
+        ),
+        None,
+    )
+    return user_text, assistant_excerpt
+
+
 async def get_profile(core: CoreClient, friend_id: str) -> dict[str, Any]:
     row = await _read_row(core, friend_id)
     if row is None:
@@ -368,6 +398,10 @@ async def apply_changes(
     working = copy.deepcopy(before)
     now = _now()
     applied = [_apply_one(working, item, now) for item in changes]
+    if user_text is None or assistant_excerpt is None:
+        auto_user, auto_assistant = await _latest_feedback_context(core, friend_id)
+        user_text = user_text or auto_user
+        assistant_excerpt = assistant_excerpt or auto_assistant
     after_version = before_version + 1
     working["version"] = after_version
     after_json = _dump(working)

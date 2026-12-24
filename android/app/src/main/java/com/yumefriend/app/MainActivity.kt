@@ -1967,6 +1967,7 @@ private fun PersonaPanel(
     var name by remember { mutableStateOf(friend.name) }
     var personality by remember { mutableStateOf(friend.personality) }
     var instructions by remember { mutableStateOf(friend.customInstructions) }
+    var description by remember(friend.id) { mutableStateOf(friend.avatarDescription) }
     var customTemperature by remember(friend.id) { mutableStateOf(friend.temperature != null) }
     var temperature by remember(friend.id) { mutableStateOf(friend.temperature ?: 0.7) }
     var avatarId by remember(friend.id) { mutableStateOf(friend.avatarAssetId) }
@@ -2013,6 +2014,15 @@ private fun PersonaPanel(
         OutlinedTextField(personality, { personality = it }, Modifier.fillMaxWidth(), label = { Text("人格") }, minLines = 5)
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(instructions, { instructions = it }, Modifier.fillMaxWidth(), label = { Text("补充要求") }, minLines = 3)
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            description,
+            { description = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("她的样子") },
+            placeholder = { Text("外貌、穿着、动作习惯；会写进她的提示词") },
+            minLines = 2,
+        )
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("跟随默认温度 0.7", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -2127,6 +2137,7 @@ private fun PersonaPanel(
                         personality,
                         instructions,
                         if (customTemperature) temperature else null,
+                        description,
                     )
                     repository.bindVoice(friend.id, voiceId, voiceReplyEnabled)
                     onSaved()

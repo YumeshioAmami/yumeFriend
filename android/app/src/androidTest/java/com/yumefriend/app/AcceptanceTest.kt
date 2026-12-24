@@ -18,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
@@ -295,8 +296,17 @@ class AcceptanceTest {
             "嘴硬心软，说话短",
             "不用客服腔",
         )
-        repo.updateFriend(friend, friend.name, friend.personality, friend.customInstructions, 0.9)
-        assertEquals(0.9, repo.friends().single { it.id == friend.id }.temperature)
+        repo.updateFriend(
+            friend,
+            friend.name,
+            friend.personality,
+            friend.customInstructions,
+            0.9,
+            "短发，常穿深色外套。",
+        )
+        val saved = repo.friends().single { it.id == friend.id }
+        assertEquals(0.9, saved.temperature)
+        assertEquals("短发，常穿深色外套。", saved.avatarDescription)
 
         repo.addExpressionSample(friend.id, "今天也辛苦了，先把饭吃了再说。")
         assertEquals(1, repo.expressionSamples(friend.id).size)
@@ -344,6 +354,90 @@ class AcceptanceTest {
         val reset = repo.resetStyle(friend.id)
         assertTrue(SpeechStyle.SECTIONS.all { reset.lines(it).isEmpty() })
         assertTrue(SpeechStyle.SPEECH_STYLE_BLOCK.contains("永远优先于这一节"))
+        assertTrue(SpeechStyle.SPEECH_STYLE_BLOCK.contains("对话不是问答反射"))
+    }
+
+    @Test
+    fun chatInjectsAvatarAndLearnsExplicitSpeechFeedbackThroughBackend() = runBlocking {
+        val friend = repo.createFriend(
+            "LASTNAME_SENTINEL",
+            "PERSONA_SENTINEL",
+            "HABITS_SENTINEL",
+        )
+        repo.updateFriend(
+            friend,
+            friend.name,
+            friend.personality,
+            friend.customInstructions,
+            0.8,
+            "AVATAR_SENTINEL",
+        )
+        val saved = repo.friends().single { it.id == friend.id }
+        assertEquals("AVATAR_SENTINEL", saved.avatarDescription)
+        repo.addExpressionSample(friend.id, "SAMPLE_SENTINEL")
+        repo.addMemory(friend.id, "MEMORY_SENTINEL", "permanent", 0.8)
+        repo.applyStyleChanges(
+            friend.id,
+            listOf(StyleChangeInput("add", "tone", lesson = "STYLE_SENTINEL")),
+            summary = "初始化",
+        )
+        val capturedPrompt = AtomicReference("")
+        val server = object : NanoHTTPD(0) {
+            override fun serve(session: IHTTPSession): Response {
+                val files = HashMap<String, String>()
+                session.parseBody(files)
+                val body = JSONObject(files.getValue("postData"))
+                if (body.optBoolean("stream")) {
+                    capturedPrompt.set(
+                        body.getJSONArray("messages").getJSONObject(0).getString("content"),
+                    )
+                    return newFixedLengthResponse(
+                        Response.Status.OK,
+                        "text/event-stream",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"OK shorter next time.\"}}]}\n\ndata: [DONE]\n\n",
+                    )
+                }
+                val system = body.getJSONArray("messages").getJSONObject(0).getString("content")
+                val content = if (system.contains("\"changes\"")) {
+                    """{"changes":[{"action":"add","section":"length","lesson":"LENGTH_LESSON"},{"action":"add","section":"tone","lesson":"TONE_LESSON"}],"summary":"feedback"}"""
+                } else {
+                    "[]"
+                }
+                return newFixedLengthResponse(
+                    """{"choices":[{"message":{"content":${JSONObject.quote(content)}}}]}""",
+                )
+            }
+        }
+        server.start()
+        try {
+            repo.putSetting("llm_base_url", "\"http://127.0.0.1:${server.listeningPort}/v1\"")
+            repo.putSetting("llm_api_key", "\"test\"")
+            repo.putSetting("llm_model", "\"test\"")
+            val events = repo.sendMessageStream(saved, "你刚才太长了，像写作文，短一点").toList()
+            assertTrue(events.last() is ChatEvent.End)
+            val prompt = capturedPrompt.get()
+            val markers = listOf(
+                "PERSONA_SENTINEL",
+                "HABITS_SENTINEL",
+                "AVATAR_SENTINEL",
+                "SAMPLE_SENTINEL",
+                "STYLE_SENTINEL",
+                "MEMORY_SENTINEL",
+            )
+            val order = markers.map { prompt.indexOf(it) }
+            assertTrue(order.all { it >= 0 }, "missing=${markers.filter { it !in prompt }} prompt=${prompt.take(160)}")
+            assertEquals(order.sorted(), order)
+            assertTrue(prompt.lastIndexOf("LASTNAME_SENTINEL") > prompt.indexOf("MEMORY_SENTINEL"))
+            val profile = repo.styleProfile(friend.id)
+            assertEquals("LENGTH_LESSON", profile.lines("length").single().text)
+            assertTrue(profile.lines("tone").any { it.text == "TONE_LESSON" })
+            val event = repo.styleEvents(friend.id).first { it.eventType == "reflect" }
+            assertEquals("你刚才太长了，像写作文，短一点", event.userText)
+            assertEquals("OK shorter next time.", event.assistantExcerpt)
+            assertEquals("explicit_feedback", event.reason)
+        } finally {
+            server.stop()
+        }
     }
 
     @Test

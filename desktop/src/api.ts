@@ -7,6 +7,7 @@ export type Friend = {
   personality: string;
   custom_instructions: string;
   avatar_asset_id?: string | null;
+  avatar_description?: string | null;
   presence?: number;
   voice_id?: string | null;
   voice_reply_enabled?: number;

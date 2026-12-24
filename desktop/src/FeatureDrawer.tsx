@@ -1749,6 +1749,7 @@ function PersonaPanel({ friend }: { friend: Friend }) {
   const [temperature, setTemperature] = useState<number | null>(friend.temperature ?? null);
   const [presence, setPresence] = useState(friend.presence ?? 1);
   const [avatarId, setAvatarId] = useState(friend.avatar_asset_id ?? null);
+  const [description, setDescription] = useState(friend.avatar_description ?? "");
   const [voiceId, setVoiceId] = useState(friend.voice_id ?? "");
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(
     friend.voice_reply_enabled === 1,
@@ -1767,6 +1768,7 @@ function PersonaPanel({ friend }: { friend: Friend }) {
     setTemperature(friend.temperature ?? null);
     setPresence(friend.presence ?? 1);
     setAvatarId(friend.avatar_asset_id ?? null);
+    setDescription(friend.avatar_description ?? "");
     setVoiceId(friend.voice_id ?? "");
     setVoiceReplyEnabled(friend.voice_reply_enabled === 1);
   }, [
@@ -1777,6 +1779,7 @@ function PersonaPanel({ friend }: { friend: Friend }) {
     friend.temperature,
     friend.presence,
     friend.avatar_asset_id,
+    friend.avatar_description,
     friend.voice_id,
     friend.voice_reply_enabled,
   ]);
@@ -1838,6 +1841,13 @@ function PersonaPanel({ friend }: { friend: Friend }) {
             value={instructions}
             onChange={(event) => setInstructions(event.target.value)}
           />
+          <div className="text-[11px] text-stone-500">她的样子（会告诉她自己的外貌，动作和照镜子时不穿帮）</div>
+          <textarea
+            className="h-16 w-full resize-none rounded border border-stone-300 px-2 py-1.5 text-sm"
+            placeholder="例如：短发，常穿深色外套，笑起来会眯眼。"
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+          />
           <div className="rounded border border-stone-200 p-2 text-xs text-stone-600">
             <div className="flex items-center gap-2">
               <span>温度</span>
@@ -1880,6 +1890,7 @@ function PersonaPanel({ friend }: { friend: Friend }) {
                 name,
                 personality,
                 custom_instructions: instructions,
+                avatar_description: description,
                 presence,
                 temperature,
               });

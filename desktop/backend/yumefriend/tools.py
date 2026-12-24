@@ -201,6 +201,7 @@ TOOL_SPECS = {
                 "properties": {
                     "changes": {
                         "type": "array",
+                        "description": "要写入说话档案的 1~6 条改动",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -209,14 +210,23 @@ TOOL_SPECS = {
                                     "type": "string",
                                     "enum": ["length", "tone", "diction", "structure", "situations", "keep"],
                                 },
-                                "target_id": {"type": "string"},
-                                "lesson": {"type": "string"},
-                                "why": {"type": "string"},
+                                "target_id": {
+                                    "type": "string",
+                                    "description": "要改或删的旧规则 id（update / remove 必填）",
+                                },
+                                "lesson": {
+                                    "type": "string",
+                                    "description": "一句可执行的规则，最多 60 字（add / update 必填）",
+                                },
+                                "why": {"type": "string", "description": "为什么改（可空）"},
                             },
                             "required": ["action", "section"],
                         },
                     },
-                    "summary": {"type": "string"},
+                    "summary": {
+                        "type": "string",
+                        "description": "一句话概括这次学到什么（可空）",
+                    },
                 },
                 "required": ["changes"],
             },
@@ -614,9 +624,18 @@ async def execute_tool(
             friend_id,
             arguments.get("changes"),
             summary=str(arguments.get("summary") or "") or None,
+            reason="explicit_feedback",
             event_type="reflect",
         )
-        return result, []
+        return {
+            "ok": True,
+            "version": result["version"],
+            "applied": result["applied"],
+            "note": (
+                "已经写进你的说话方式档案，下一轮自然照着说；"
+                "不要把这条档案念给对方，也不要写成长篇自我反省。"
+            ),
+        }, []
     if name == "add_schedule":
         result = await core.write(
             "schedule",

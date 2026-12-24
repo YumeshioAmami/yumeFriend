@@ -22,7 +22,15 @@ from yumefriend.context import load_prompt_context
 from yumefriend.core import CoreClient
 from yumefriend.life import pause_life, read_life, resume_life
 from yumefriend.life_engine import life_is_paused, life_step
-from yumefriend.main import delete_friend_records, friends, messages, pause_life_for_chat
+from yumefriend.main import (
+    FriendPatch,
+    delete_friend_records,
+    friends,
+    messages,
+    patch_friend,
+    pause_life_for_chat,
+)
+from yumefriend.tools import execute_tool
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -869,6 +877,43 @@ def test_style_profile_changes_merge_rollback_reset(host):
         try:
             specs = await load_tool_specs(core)
             assert any(spec["function"]["name"] == "reflect_speech" for spec in specs)
+            await core.write("friend", "friends", "create", {
+                "id": "f",
+                "name": "测试朋友",
+                "personality": "人格原文",
+                "custom_instructions": "",
+            })
+            request = Request({
+                "type": "http",
+                "app": SimpleNamespace(state=SimpleNamespace(core=core)),
+            })
+            patched = await patch_friend(
+                request,
+                "f",
+                FriendPatch(avatar_description="短发，常穿深色外套。"),
+            )
+            assert patched["avatar_description"] == "短发，常穿深色外套。"
+            assert patched["personality"] == "人格原文"
+            await core.write("chat", "messages", "create", {
+                "id": "feedback-user",
+                "friend_id": "f",
+                "role": "user",
+                "kind": "chat",
+                "content": "你刚才太长了，像写报告",
+                "proactive": 0,
+                "status": "completed",
+                "created_at": "2026-12-24T11:59:00Z",
+            })
+            await core.write("chat", "messages", "create", {
+                "id": "feedback-assistant",
+                "friend_id": "f",
+                "role": "assistant",
+                "kind": "chat",
+                "content": "第一段。第二段。第三段。",
+                "proactive": 0,
+                "status": "completed",
+                "created_at": "2026-12-24T11:58:00Z",
+            })
             first = await style_service.apply_changes(
                 core,
                 "f",
@@ -880,24 +925,38 @@ def test_style_profile_changes_merge_rollback_reset(host):
                 event_type="manual",
             )
             assert first["version"] == 1
-            second = await style_service.apply_changes(
-                core,
-                "f",
-                [
-                    {
-                        "action": "add",
-                        "section": "length",
-                        "lesson": "日常回复短一点，不要写小作文。",
-                    }
-                ],
-                event_type="reflect",
+            manual_event = next(
+                item for item in await style_service.list_events(core, "f")
+                if item["event_type"] == "manual"
             )
-            assert second["applied"][0]["action"] == "reinforced"
-            assert second["applied"][0]["hits"] == 2
+            assert manual_event["user_text"] == "你刚才太长了，像写报告"
+            assert "第一段" in manual_event["assistant_excerpt"]
+            tool_result, _ = await execute_tool(
+                core,
+                "reflect_speech",
+                {
+                    "changes": [
+                        {
+                            "action": "add",
+                            "section": "length",
+                            "lesson": "日常回复短一点，不要写小作文。",
+                        }
+                    ],
+                    "summary": "补记反馈",
+                },
+                "f",
+            )
+            assert tool_result["ok"] is True
+            assert tool_result["applied"][0]["action"] == "reinforced"
+            assert tool_result["applied"][0]["hits"] == 2
             profile = await style_service.get_profile(core, "f")
             assert len(profile["sections"]["length"]) == 1
             assert profile["version"] == 2
-            rolled = await style_service.rollback_event(core, "f", second["event_id"])
+            reflect_event = next(
+                item for item in await style_service.list_events(core, "f")
+                if item["event_type"] == "reflect"
+            )
+            rolled = await style_service.rollback_event(core, "f", reflect_event["id"])
             assert rolled["version"] == 3
             restored = await style_service.get_profile(core, "f")
             assert restored["sections"]["length"][0]["hits"] == 1
@@ -936,9 +995,15 @@ def test_prompt_keeps_persona_priority_samples_style_and_final_anchor():
         tool_specs=[{"type": "function", "function": {"name": "reflect_speech", "description": "说话方式"}}],
     )[0]["content"]
     assert "永远优先于这一节" in system
+    assert "对话不是问答反射" in system
+    assert "学语气、句长、用词和态度" in system
+    assert "不是这一轮的临时提醒" in system
+    assert "section 只能用" in system
     order = [
         "# 你是谁",
+        "# 你的说话习惯",
         "# 你说话的规矩",
+        "# 你的样子",
         "# 你的表达样本",
         "# 你学到的说话方式",
         "# 你记得的事",
@@ -949,3 +1014,20 @@ def test_prompt_keeps_persona_priority_samples_style_and_final_anchor():
     positions = [system.index(marker) for marker in order]
     assert positions == sorted(positions)
     assert "人设永远优先于上面那些事务性规则" in system
+    tool_specs = [{"type": "function", "function": {"name": "reflect_speech", "description": "说话方式"}}]
+    reminded = build_prompt(
+        friend,
+        [{"role": "user", "content": "你说话太长了，短一点"}],
+        context,
+        tool_specs=tool_specs,
+    )
+    assert reminded[-1]["role"] == "user"
+    assert reminded[-2]["role"] == "system"
+    assert "reflect_speech" in reminded[-2]["content"]
+    plain = build_prompt(
+        friend,
+        [{"role": "user", "content": "今天好累"}],
+        context,
+        tool_specs=tool_specs,
+    )
+    assert plain[-1]["role"] == "user"

@@ -75,6 +75,7 @@ class FriendPatch(BaseModel):
     name: str | None = None
     personality: str | None = None
     custom_instructions: str | None = None
+    avatar_description: str | None = None
     avatar_asset_id: str | None = None
     voice_id: str | None = None
     visual_mode: str | None = None
