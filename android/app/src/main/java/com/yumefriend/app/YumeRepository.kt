@@ -1,5 +1,6 @@
 package com.yumefriend.app
 
+import android.database.sqlite.SQLiteConstraintException
 import com.yume.core.ReadRequest
 import com.yume.core.DeviceRecord
 import com.yume.core.GrantRecord
@@ -812,13 +813,17 @@ class YumeRepository(
                 put("dim", number(vector.size))
                 put("content_hash", text(digest))
                 put("vector", text(encodeVector(vector)))
+                put("deleted_at", JsonNull)
             }
-            write(
-                "memory",
-                "embeddings",
-                if (existing == null) WriteOp.CREATE else WriteOp.UPDATE,
-                data,
-            )
+            if (existing == null) {
+                try {
+                    write("memory", "embeddings", WriteOp.CREATE, data)
+                } catch (error: SQLiteConstraintException) {
+                    write("memory", "embeddings", WriteOp.UPDATE, data) ?: throw error
+                }
+            } else {
+                write("memory", "embeddings", WriteOp.UPDATE, data)
+            }
             changed += 1
             if (changed >= limit) break
         }

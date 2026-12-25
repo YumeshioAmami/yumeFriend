@@ -291,6 +291,26 @@ class AcceptanceTest {
     }
 
     @Test
+    fun localEmbeddingBackfillRestoresSoftDeletedVector() = runBlocking {
+        val app = context.applicationContext as YumeApp
+        assertTrue(app.ensureEmbeddingAssets())
+        val friend = repo.createFriend("向量补录回归", "", "")
+        val memory = repo.addMemory(friend.id, "用户在学摄影", "long_term", 0.5)
+        val request = ReadRequest("memory", "embeddings", mapOf("owner_id" to JsonPrimitive(memory.id)))
+        assertEquals(1, repo.runEmbeddingBackfill())
+        val original = core.read(request).items.single()
+        core.write(WriteRequest("memory", "embeddings", WriteOp.DELETE, buildJsonObject {
+            put("owner_type", original.getValue("owner_type"))
+            put("owner_id", original.getValue("owner_id"))
+            put("model", original.getValue("model"))
+        }))
+        assertTrue(core.read(request).items.isEmpty())
+        assertEquals(1, repo.runEmbeddingBackfill())
+        assertEquals(original, core.read(request).items.single())
+        assertEquals(0, repo.runEmbeddingBackfill())
+    }
+
+    @Test
     fun personalityTemperatureSamplesAndSpeechStyleWorkTogether() = runBlocking {
         val friend = repo.createFriend(
             "说话方式验收",
