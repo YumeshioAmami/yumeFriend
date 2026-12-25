@@ -18,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -643,6 +644,77 @@ class AcceptanceTest {
             assertTrue(repo.sendMessageStream(friend, "needle").toList().last() is ChatEvent.End)
             assertFalse(prompt.contains("needle knowledge"))
         } finally { server.stop() }
+    }
+
+    @Test
+    fun chatFiltersModelArtifactsAndAllowsRetry() = runBlocking {
+        val friend = repo.createFriend("汐音", "", "")
+        val oldReply = repo.createMessage(friend.id, "assistant", "nullnull\n<tool_call>\n<function=get_time>\n</function>\n</tool_call>")
+        val capturedRequest = AtomicReference<JSONObject>()
+        val toolOnlyAttempts = AtomicInteger()
+        val server = object : NanoHTTPD(0) {
+            override fun serve(session: IHTTPSession): Response {
+                val files = HashMap<String, String>()
+                session.parseBody(files)
+                val request = JSONObject(files.getValue("postData"))
+                capturedRequest.set(request)
+                val input = request.getJSONArray("messages").let {
+                    it.getJSONObject(it.length() - 1).getString("content")
+                }
+                val chunks = if (input == "只有工具" && toolOnlyAttempts.getAndIncrement() == 0) {
+                    listOf("<tool_call>\n<function=get_time>")
+                } else {
+                    listOf(
+                        "nu", "llnull\n<to", "ol_call>\n<function=get_time>\n</function>\n</tool",
+                        "_call>", "<tool>{}</tool>", "null", "null值是 ", "null", "，但现在有正文。",
+                    )
+                }
+                val stream = "data: {\"choices\":[{\"delta\":{\"content\":null}}]}\n\n" +
+                    chunks.joinToString("") {
+                        "data: {\"choices\":[{\"delta\":{\"content\":${JSONObject.quote(it)}}}]}\n\n"
+                    } + "data: [DONE]\n\n"
+                return newFixedLengthResponse(Response.Status.OK, "text/event-stream", stream)
+            }
+        }
+        server.start()
+        try {
+            repo.putSetting("llm_base_url", "\"http://127.0.0.1:${server.listeningPort}/v1\"")
+            repo.putSetting("llm_api_key", "\"test\"")
+            repo.putSetting("llm_model", "\"test\"")
+            repo.setFeature("feature_memory_enabled", false)
+            val old = repo.messages(friend.id).single()
+            assertEquals(oldReply.id, old.id)
+            assertEquals("error", old.status)
+            assertFalse(old.content.contains("get_time"))
+
+            val deltas = mutableListOf<String>()
+            val config = LlmConfig("http://127.0.0.1:${server.listeningPort}/v1", "test", "test")
+            val stream = OpenAiClient().streamChat(config, listOf("user" to "现在几点"), onDelta = deltas::add)
+            assertEquals("值是 null，但现在有正文。", stream)
+            assertEquals(listOf("值是 ", "null", "，但现在有正文。"), deltas)
+
+            val reply = repo.sendMessageStream(friend, "现在几点").toList().last() as ChatEvent.End
+            assertEquals("值是 null，但现在有正文。", reply.message.content)
+            assertEquals(reply.message.content, repo.messageById(reply.message.id)?.content)
+            val request = capturedRequest.get().getJSONArray("messages")
+            val system = request.getJSONObject(0).getString("content")
+            assertTrue(
+                Regex("""当前时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}（周[一二三四五六日]）""").containsMatchIn(system),
+                "请求缺少本地时间块",
+            )
+            assertFalse(request.toString().contains("get_time"))
+            assertEquals(2, request.length())
+
+            val failure = repo.sendMessageStream(friend, "只有工具").toList().last() as ChatEvent.Error
+            assertEquals("error", failure.message.status)
+            assertFalse(failure.message.content.contains("<tool_call>"))
+            val user = repo.messages(friend.id).last { it.role == "user" }
+            val retried = repo.retryMessage(user.id).toList().last() as ChatEvent.End
+            assertEquals("值是 null，但现在有正文。", retried.message.content)
+            assertEquals("error", repo.messageById(failure.message.id)?.status)
+        } finally {
+            server.stop()
+        }
     }
 
     @Test

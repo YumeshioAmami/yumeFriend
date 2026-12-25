@@ -39,6 +39,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.UUID
 
@@ -46,6 +48,8 @@ private const val EMBEDDING_MODEL = "bge-small-zh-v1.5-int8"
 private const val EMBEDDING_DIM = 512
 private const val EMBEDDING_MIN_SIMILARITY = 0.45
 private const val EMBEDDING_TOP_K = 12
+private val CHAT_LOCAL_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+private const val EMPTY_CHAT_REPLY = "模型未返回对话正文，请重试。"
 
 data class Friend(
     val id: String,
@@ -266,11 +270,17 @@ class YumeRepository(
 
     fun friends(): List<Friend> {
         val messages = read("chat", "messages", limit = 1_000_000)
-        val previews = messages.filter { it.str("role") in setOf("user", "assistant") && it.str("content").isNotBlank() }
-            .groupBy { it.str("friend_id") }
+        val previews = messages.mapNotNull { row ->
+            val content = when (row.str("role")) {
+                "user" -> row.str("content")
+                "assistant" -> chatDialogue(row.str("content"))
+                else -> ""
+            }
+            content.takeIf { it.isNotBlank() }?.let { row to it }
+        }.groupBy { (row, _) -> row.str("friend_id") }
             .mapValues { (_, items) ->
-                items.maxWith(compareBy({ it.str("created_at") }, { it.str("id") }))
-                    .str("content").replace("<<<MSG>>>", " ").replace(Regex("\\s+"), " ").trim()
+                items.maxWith(compareBy({ it.first.str("created_at") }, { it.first.str("id") }))
+                    .second.replace("<<<MSG>>>", " ").replace(Regex("\\s+"), " ").trim()
             }
         val unread = messages
             .filter { it.str("role") != "user" && it.str("read_at").isBlank() }
@@ -444,19 +454,7 @@ class YumeRepository(
         mapOf("friend_id" to text(friendId)),
         1_000_000,
     ).sortedWith(compareBy({ it.str("created_at") }, { it.str("id") }))
-        .map {
-            Message(
-                id = it.str("id"),
-                friendId = it.str("friend_id"),
-                role = it.str("role"),
-                content = it.str("content"),
-                status = it.str("status"),
-                createdAt = it.str("created_at"),
-                sourcesJson = it.str("sources_json"),
-                toolCallsJson = it.str("tool_calls_json"),
-                segments = parseSegments(it.str("segments_json")),
-            )
-        }
+        .map { it.toChatMessage() }
 
     fun messages(friendId: String): List<Message> = allMessages(friendId).takeLast(200)
 
@@ -1767,8 +1765,9 @@ class YumeRepository(
                 .joinToString("\n") { "- ${it.text}" }
             val styleNote = SpeechStyle.promptNote(styleProfile(friend.id))
             val history = messages(friend.id)
-                .filter { it.id != assistantId && it.content.isNotBlank() }
+                .filter { it.id != assistantId && it.status != "error" && it.content.isNotBlank() }
                 .takeLast(20)
+            val localTime = LocalDateTime.now()
             val messages = mutableListOf<Pair<String, String>>()
             messages += "system" to buildString {
                 append("你是「${friend.name}」。\n\n# 你是谁\n")
@@ -1794,6 +1793,8 @@ class YumeRepository(
                 if (notes.episodes.isNotBlank()) append("\n\n# 你们之间\n${notes.episodes}")
                 if (notes.understanding.isNotBlank()) append("\n\n# 你目前对他的理解\n${notes.understanding}")
                 if (notes.uncertain.isNotBlank()) append("\n\n# 你还不确定的事\n${notes.uncertain}")
+                append("\n\n# 现在\n当前时间：${localTime.format(CHAT_LOCAL_TIME)}（周${"一二三四五六日"[localTime.dayOfWeek.value - 1]}）")
+                append("\n只输出对话正文，不调用工具，不输出工具调用标签。")
                 append(
                     "\n\n# 最后记住\n你就是「${friend.name}」—— 不是通用助手，也不是一个「什么都能配合」的工具。" +
                         "\n用你自己的性格、你自己的口气说话；人设永远优先于上面那些事务性规则。",
@@ -1806,6 +1807,7 @@ class YumeRepository(
                 temperature = friend.temperature ?: 0.7,
                 onDelta = onDelta,
             )
+            check(reply.isNotBlank()) { EMPTY_CHAT_REPLY }
             updateMessage(assistantId, reply, "completed")
             emit(ChatEvent.End(messageById(assistantId)!!))
             if (SpeechStyle.looksLikeExplicitFeedback(userText)) {
@@ -1895,7 +1897,7 @@ class YumeRepository(
                 ).firstOrNull()
                 val watermark = state?.str("last_catchup_at").orEmpty()
                 val messages = allMessages(friend.id).filter {
-                    it.role in setOf("user", "assistant") && it.content.isNotBlank()
+                    it.role in setOf("user", "assistant") && it.status != "error" && it.content.isNotBlank()
                 }
                 val lastAt = MemoryEngine.parseTime(messages.lastOrNull()?.createdAt) ?: continue
                 if (now.epochSecond - lastAt.epochSecond < idleSeconds) continue
@@ -2000,7 +2002,7 @@ class YumeRepository(
                 ).firstOrNull() ?: continue
                 val watermark = state.str("last_reflection_at")
                 val messages = allMessages(friend.id).filter {
-                    it.role in setOf("user", "assistant") && it.content.isNotBlank()
+                    it.role in setOf("user", "assistant") && it.status != "error" && it.content.isNotBlank()
                 }
                 val lastAt = MemoryEngine.parseTime(messages.lastOrNull()?.createdAt) ?: continue
                 if (now.epochSecond - lastAt.epochSecond < idleSeconds) continue
@@ -2254,17 +2256,24 @@ class YumeRepository(
         "messages",
         mapOf("id" to text(id)),
         1,
-    ).firstOrNull()?.let {
-        Message(
-            it.str("id"),
-            it.str("friend_id"),
-            it.str("role"),
-            it.str("content"),
-            it.str("status"),
-            it.str("created_at"),
-            it.str("sources_json"),
-            it.str("tool_calls_json"),
-            parseSegments(it.str("segments_json")),
+    ).firstOrNull()?.toChatMessage()
+
+    private fun JsonObject.toChatMessage(): Message {
+        val role = str("role")
+        val raw = str("content")
+        val dialogue = if (role == "assistant") chatDialogue(raw) else raw
+        val filtered = dialogue != raw
+        val emptyReply = filtered && dialogue.isBlank()
+        return Message(
+            id = str("id"),
+            friendId = str("friend_id"),
+            role = role,
+            content = if (emptyReply) EMPTY_CHAT_REPLY else dialogue,
+            status = if (emptyReply) "error" else str("status"),
+            createdAt = str("created_at"),
+            sourcesJson = str("sources_json"),
+            toolCallsJson = str("tool_calls_json"),
+            segments = if (filtered) emptyList() else parseSegments(str("segments_json")),
         )
     }
 

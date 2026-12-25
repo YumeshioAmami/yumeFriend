@@ -9,6 +9,30 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+private val chatToolBlock = Regex("""<(tool_call|tool)>[\s\S]*?(?:</\1>|\z)""")
+private val chatToolOpenings = listOf("<tool_call>", "<tool>")
+private val chatNullLine = Regex("""(?m)^[ \t]*(?:null[ \t]*+)++\r?(?:\n|\z)""")
+private val repeatedChatNullPrefix = Regex("""(?m)^[ \t]*(?:null){2,}+[ \t]*""")
+private val pendingChatNullLine = Regex("""[ \t]*(?:null[ \t]*+)*+(?:n|nu|nul)?\r?""")
+
+internal fun chatDialogue(content: String, streaming: Boolean = false): String {
+    var dialogue = chatToolBlock.replace(content, "")
+    if (streaming) {
+        val tagStart = dialogue.lastIndexOf('<')
+        if (tagStart >= 0 && chatToolOpenings.any { it.startsWith(dialogue.substring(tagStart)) }) {
+            dialogue = dialogue.substring(0, tagStart)
+        }
+    }
+    dialogue = repeatedChatNullPrefix.replace(chatNullLine.replace(dialogue, ""), "")
+    if (streaming) {
+        val lineStart = dialogue.lastIndexOf('\n') + 1
+        if (pendingChatNullLine.matches(dialogue.substring(lineStart))) {
+            dialogue = dialogue.substring(0, lineStart)
+        }
+    }
+    return dialogue
+}
+
 data class LlmConfig(
     val baseUrl: String,
     val apiKey: String,
@@ -23,7 +47,8 @@ class OpenAiClient {
         onDelta: (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val connection = request(config, messages, temperature, stream = true)
-        val result = StringBuilder()
+        val raw = StringBuilder()
+        var dialogue = ""
         connection.inputStream.bufferedReader().use { reader ->
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -38,13 +63,19 @@ class OpenAiClient {
                     ?.contentOrEmpty()
                     .orEmpty()
                 if (text.isNotEmpty()) {
-                    result.append(text)
-                    onDelta(text)
+                    raw.append(text)
+                    val next = chatDialogue(raw.toString(), streaming = true)
+                    if (next.length > dialogue.length) {
+                        onDelta(next.substring(dialogue.length))
+                        dialogue = next
+                    }
                 }
             }
         }
         connection.disconnect()
-        result.toString()
+        val reply = chatDialogue(raw.toString())
+        if (reply.length > dialogue.length) onDelta(reply.substring(dialogue.length))
+        reply
     }
 
     suspend fun complete(
@@ -77,7 +108,7 @@ class OpenAiClient {
         connection.connectTimeout = 30_000
         connection.readTimeout = 180_000
         connection.doOutput = true
-        connection.setRequestProperty("Content-Type", "application/json")
+        connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         connection.setRequestProperty("Authorization", "Bearer ${config.apiKey}")
         val payload = JSONObject()
             .put("model", config.model)
